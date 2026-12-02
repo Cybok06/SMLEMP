@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from math import isfinite
 from typing import Any, Dict, List, Optional, Tuple
 
 from bson import ObjectId
-from flask import Blueprint, jsonify, render_template, request, session
+from flask import Blueprint, jsonify, render_template, request
 
 from db import db
 from login import get_current_identity, role_required
@@ -42,27 +43,29 @@ def _parse_date_range(args) -> Tuple[datetime, datetime, str]:
     start_str = (args.get("start") or "").strip()
     end_str = (args.get("end") or "").strip()
 
-    now = datetime.utcnow()
-    start = now - timedelta(days=30)
+    now = datetime.now(timezone.utc).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    start = now - timedelta(days=29)
     end = now
     label = "Last 30 days"
 
     if preset in {"7", "30", "90"}:
         days = int(preset)
-        start = now - timedelta(days=days)
+        start = now - timedelta(days=days - 1)
         end = now
         label = f"Last {days} days"
-    elif start_str or end_str:
+    elif preset == 'custom' and start_str and end_str:
         label = "Custom range"
         try:
             if start_str:
                 start = datetime.strptime(start_str, "%Y-%m-%d")
             if end_str:
                 end = datetime.strptime(end_str, "%Y-%m-%d")
-        except Exception:
-            start = now - timedelta(days=30)
-            end = now
-            label = "Last 30 days"
+        except ValueError:
+            raise ValueError('Enter valid start and end dates.')
+    else:
+        raise ValueError('Choose a valid date range.')
+    if start > end:
+        raise ValueError('Start date must be on or before end date.')
 
     return start, end, label
 
@@ -89,7 +92,7 @@ def _agent_query(manager_variants: List[Any], branch: str | None, manager_map: D
             manager_set = {str(v) for v in manager_ids}
             branch_manager_ids = [mid for mid in branch_manager_ids if str(mid) in manager_set]
         manager_ids = branch_manager_ids
-    if manager_ids:
+    if manager_ids or manager_variants or branch:
         query["manager_id"] = {"$in": manager_ids}
     return query
 
@@ -110,9 +113,7 @@ def _agent_map(agent_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     if not agent_ids:
         return {}
     oids = [oid for oid in (_oid(v) for v in agent_ids) if oid]
-    query: Dict[str, Any] = {"role": "agent"}
-    if oids:
-        query["_id"] = {"$in": oids}
+    query: Dict[str, Any] = {"role": "agent", "_id": {"$in": list(set(oids + agent_ids))}}
     docs = list(users_col.find(query, {"name": 1, "manager_id": 1}))
     return {str(d["_id"]): d for d in docs}
 
@@ -133,7 +134,8 @@ def _manager_ids_for_branch(branch: str) -> List[Any]:
 
 def _as_float(val: Any) -> float:
     try:
-        return float(val)
+        value = float(val.to_decimal() if hasattr(val, 'to_decimal') else val)
+        return value if isfinite(value) else 0.0
     except Exception:
         return 0.0
 
@@ -165,13 +167,15 @@ def _branch_from_agent_doc(agent_doc: Dict[str, Any], manager_map: Dict[str, str
 def insights_page():
     ident = get_current_identity()
     role = ident.get("role")
+    if role == 'manager' and not ident.get('user_id'):
+        return 'Forbidden', 403
 
-    manager_id = session.get("manager_id") if role == "manager" else (request.args.get("manager_id") or "")
+    manager_id = ident.get("user_id") if role == "manager" else (request.args.get("manager_id") or "")
     manager_variants = _id_variants(manager_id)
     manager_map = _build_manager_map()
 
-    now = datetime.utcnow()
-    default_start = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+    now = datetime.now(timezone.utc)
+    default_start = (now - timedelta(days=29)).strftime("%Y-%m-%d")
     default_end = now.strftime("%Y-%m-%d")
 
     context = {
@@ -197,18 +201,22 @@ def _date_key(dt: datetime) -> str:
 def insights_data():
     ident = get_current_identity()
     role = ident.get("role")
+    if role == 'manager' and not ident.get('user_id'):
+        return jsonify(ok=False, message='Forbidden'), 403
 
-    manager_id = session.get("manager_id") if role == "manager" else (request.args.get("manager_id") or "")
+    manager_id = ident.get("user_id") if role == "manager" else (request.args.get("manager_id") or "")
     manager_variants = _id_variants(manager_id)
     manager_map = _build_manager_map()
     branch = (request.args.get("branch") or "").strip()
     agent_id = (request.args.get("agent") or "").strip()
 
-    start_dt, end_dt, range_label = _parse_date_range(request.args)
+    try:
+        start_dt, end_dt, range_label = _parse_date_range(request.args)
+    except ValueError as error:
+        return jsonify(ok=False, message=str(error)), 400
     end_exclusive = end_dt + timedelta(days=1)
     start_date_str = start_dt.strftime("%Y-%m-%d")
     end_date_str = end_dt.strftime("%Y-%m-%d")
-    liability_scope = (request.args.get("liability_scope") or "this_year").strip().lower()
 
     branch_manager_ids = _manager_ids_for_branch(branch) if branch else []
     if branch_manager_ids and manager_variants:
@@ -219,9 +227,6 @@ def insights_data():
     if branch:
         agent_query: Dict[str, Any] = {"role": "agent", "manager_id": {"$in": branch_manager_ids}}
         branch_agent_ids = [str(a.get("_id")) for a in users_col.find(agent_query, {"_id": 1}) if a.get("_id")]
-
-    print("branch_filter", branch, "branch_manager_ids", len(branch_manager_ids), "branch_agent_ids", len(branch_agent_ids))
-    agent_ids_for_filters = branch_agent_ids if branch else []
 
     # ---- Profit (inventory_products_outflow) ----
     outflow_conditions: List[Dict[str, Any]] = [
@@ -266,6 +271,7 @@ def insights_data():
             outflow_query,
             {
                 "total_profit": 1,
+                "created_at": 1,
                 "agent_id": 1,
                 "agent_name": 1,
                 "agent_branch": 1,
@@ -295,8 +301,6 @@ def insights_data():
 
     for doc in outflow_docs:
         profit = _as_float(doc.get("total_profit"))
-        if profit <= 0:
-            continue
         profit_total += profit
 
         agent_val = doc.get("agent_id") or doc.get("by_user") or (doc.get("agent") or {}).get("id")
@@ -317,324 +321,32 @@ def insights_data():
         for k, v in sorted(profit_by_agent.items(), key=lambda kv: kv[1], reverse=True)
     ]
 
-    # ---- Liability (customers + payments) ----
-    customer_query: Dict[str, Any] = {}
-    if manager_variants:
-        customer_query["manager_id"] = {"$in": manager_variants}
-    if agent_id:
-        customer_query["agent_id"] = agent_id
-    elif branch and branch_agent_ids:
-        customer_query["agent_id"] = {"$in": branch_agent_ids}
-    elif branch:
-        customer_query["_id"] = {"$in": []}
-
-    customers = list(
-        customers_col.find(
-            customer_query,
-            {"name": 1, "phone_number": 1, "agent_id": 1, "purchases": 1, "status": 1},
-        )
+    # Customer receipts and product receivables are independent measures.
+    from services.insights_payments import insights_customer_payments
+    liability = insights_customer_payments(
+        db, manager_id=manager_id, branch=branch, agent_id=agent_id,
+        start=start_date_str, end=end_date_str,
     )
+    liability_total = liability["total"]
+    liability_count = liability["count"]
+    liability_by_branch_rows = liability["by_branch"]
+    liability_by_agent_rows = liability["by_agent"]
+    liability_trend_map = liability["trend"]
+    top_owing_rows = liability["top_owing"]
+    dormant_rows = liability["dormant"]
+    top_paying_rows = liability["top_paying"]
 
-    customer_ids = [c["_id"] for c in customers if c.get("_id")]
-    payments_map: Dict[Tuple[str, str], float] = {}
-    if customer_ids:
-        pipeline = [
-            {
-                "$match": {
-                    "customer_id": {"$in": customer_ids},
-                    "$or": [
-                        {"payment_type": "PRODUCT"},
-                        {"payment_type": "WITHDRAWAL", "product_index": {"$ne": None}},
-                    ],
-                }
-            },
-            {
-                "$group": {
-                    "_id": {
-                        "customer_id": "$customer_id",
-                        "product_index": "$product_index",
-                    },
-                    "sum_product": {
-                        "$sum": {
-                            "$cond": [
-                                {"$eq": ["$payment_type", "PRODUCT"]},
-                                {"$toDouble": {"$ifNull": ["$amount", 0]}},
-                                0,
-                            ]
-                        }
-                    },
-                    "sum_withdrawal": {
-                        "$sum": {
-                            "$cond": [
-                                {"$eq": ["$payment_type", "WITHDRAWAL"]},
-                                {"$toDouble": {"$ifNull": ["$amount", 0]}},
-                                0,
-                            ]
-                        }
-                    },
-                }
-            },
-        ]
-        for row in payments_col.aggregate(pipeline):
-            cid = str(row["_id"]["customer_id"])
-            idx = str(row["_id"].get("product_index"))
-            paid = _as_float(row.get("sum_product")) - _as_float(row.get("sum_withdrawal"))
-            payments_map[(cid, idx)] = paid
-
-    last_payment_map: Dict[str, str] = {}
-    if customer_ids:
-        last_pipeline = [
-            {
-                "$match": {
-                    "customer_id": {"$in": customer_ids},
-                    "payment_type": "PRODUCT",
-                }
-            },
-            {"$group": {"_id": "$customer_id", "last_date": {"$max": "$date"}}},
-        ]
-        for row in payments_col.aggregate(last_pipeline):
-            last_payment_map[str(row["_id"])] = row.get("last_date") or ""
-
-    # ---- Liability paid-scope filter (PRODUCT payments only) ----
-    liability_paid_customer_ids: set[str] = set()
-    if customer_ids:
-        paid_match: Dict[str, Any] = {
-            "customer_id": {"$in": customer_ids},
-            "payment_type": "PRODUCT",
-        }
-        if manager_variants:
-            paid_match["manager_id"] = {"$in": manager_variants}
-        if agent_id:
-            paid_match["agent_id"] = agent_id
-        elif branch and branch_agent_ids:
-            paid_match["agent_id"] = {"$in": branch_agent_ids}
-
-        if liability_scope == "this_year":
-            year = datetime.utcnow().year
-            start_y = f"{year}-01-01"
-            end_y = f"{year}-12-31"
-            paid_match["date"] = {"$gte": start_y, "$lte": end_y}
-        elif liability_scope == "range":
-            paid_match["date"] = {"$gte": start_date_str, "$lte": end_date_str}
-        elif liability_scope != "all_time":
-            liability_scope = "this_year"
-            year = datetime.utcnow().year
-            start_y = f"{year}-01-01"
-            end_y = f"{year}-12-31"
-            paid_match["date"] = {"$gte": start_y, "$lte": end_y}
-
-        paid_pipeline = [
-            {"$match": paid_match},
-            {"$group": {"_id": "$customer_id"}},
-        ]
-        for row in payments_col.aggregate(paid_pipeline):
-            cid = row.get("_id")
-            if cid:
-                liability_paid_customer_ids.add(str(cid))
-
-    print("liability_scope", liability_scope, "paid_customers", len(liability_paid_customer_ids))
-
-    liability_trend_map: Dict[str, float] = {}
-    if customer_ids:
-        payment_match: Dict[str, Any] = {
-            "customer_id": {"$in": customer_ids},
-            "$or": [
-                {"payment_type": "PRODUCT"},
-                {"payment_type": "WITHDRAWAL", "product_index": {"$ne": None}},
-            ],
-        }
-        if manager_variants:
-            payment_match["manager_id"] = {"$in": manager_variants}
-        if agent_id:
-            payment_match["agent_id"] = agent_id
-        elif branch and branch_agent_ids:
-            payment_match["agent_id"] = {"$in": branch_agent_ids}
-
-        trend_pipeline = [
-            {"$match": payment_match},
-            {
-                "$group": {
-                    "_id": "$date",
-                    "sum_product": {
-                        "$sum": {
-                            "$cond": [
-                                {"$eq": ["$payment_type", "PRODUCT"]},
-                                {"$toDouble": {"$ifNull": ["$amount", 0]}},
-                                0,
-                            ]
-                        }
-                    },
-                    "sum_withdrawal": {
-                        "$sum": {
-                            "$cond": [
-                                {"$eq": ["$payment_type", "WITHDRAWAL"]},
-                                {"$toDouble": {"$ifNull": ["$amount", 0]}},
-                                0,
-                            ]
-                        }
-                    },
-                }
-            },
-        ]
-        for row in payments_col.aggregate(trend_pipeline):
-            day = row.get("_id")
-            if not day:
-                continue
-            net = _as_float(row.get("sum_product")) - _as_float(row.get("sum_withdrawal"))
-            liability_trend_map[str(day)] = liability_trend_map.get(str(day), 0.0) + net
-
-    agent_ids_for_customers = list({str(c.get("agent_id")) for c in customers if c.get("agent_id")})
-    agent_map_for_customers = _agent_map(agent_ids_for_customers)
-
-    liability_total = 0.0
-    liability_count = 0
-    liability_by_branch: Dict[str, float] = {}
-    liability_by_agent: Dict[str, float] = {}
-    top_owing: List[Dict[str, Any]] = []
-    dormant_rows: List[Dict[str, Any]] = []
-
-    cutoff = (datetime.utcnow() - timedelta(days=14)).strftime("%Y-%m-%d")
-
-    for cust in customers:
-        cust_id = str(cust["_id"])
-        if liability_scope != "all_time" and cust_id not in liability_paid_customer_ids:
-            continue
-        if not _status_allows_liability(cust.get("status")):
-            continue
-
-        total_outstanding = 0.0
-        purchases = cust.get("purchases") or []
-        for index, purchase in enumerate(purchases):
-            product = purchase.get("product") or {}
-            status = product.get("status") or purchase.get("status")
-            if not _product_status_allows_liability(status):
-                continue
-
-            product_total = _as_float(product.get("total"))
-            paid_key = (cust_id, str(index))
-            paid = payments_map.get(paid_key, 0.0)
-            amount_left = max(0.0, product_total - paid)
-            if amount_left <= 0:
-                continue
-            total_outstanding += amount_left
-
-        if total_outstanding <= 0:
-            continue
-
-        liability_total += total_outstanding
-        liability_count += 1
-
-        agent_key = str(cust.get("agent_id") or "")
-        agent_doc = agent_map_for_customers.get(agent_key) or {}
-        branch_name = _branch_from_agent_doc(agent_doc, manager_map)
-        agent_name = agent_doc.get("name") or "Unknown"
-
-        liability_by_branch[branch_name] = liability_by_branch.get(branch_name, 0.0) + total_outstanding
-        liability_by_agent[agent_name] = liability_by_agent.get(agent_name, 0.0) + total_outstanding
-
-        top_owing.append({
-            "name": cust.get("name") or "Customer",
-            "phone": cust.get("phone_number") or "",
-            "branch": branch_name,
-            "agent": agent_name,
-            "amount": round(total_outstanding, 2),
-        })
-
-        last_date = last_payment_map.get(cust_id) or ""
-        if (not last_date or last_date < cutoff):
-            dormant_rows.append({
-                "name": cust.get("name") or "Customer",
-                "phone": cust.get("phone_number") or "",
-                "branch": branch_name,
-                "agent": agent_name,
-                "last_payment": last_date or "N/A",
-                "amount": round(total_outstanding, 2),
-            })
-
-    top_owing_rows = sorted(top_owing, key=lambda r: r["amount"], reverse=True)[:10]
-    dormant_rows = sorted(dormant_rows, key=lambda r: r["last_payment"])[:10]
-
-    liability_by_branch_rows = [
-        {"label": k, "value": round(v, 2)}
-        for k, v in sorted(liability_by_branch.items(), key=lambda kv: kv[1], reverse=True)
-    ]
-    liability_by_agent_rows = [
-        {"label": k, "value": round(v, 2)}
-        for k, v in sorted(liability_by_agent.items(), key=lambda kv: kv[1], reverse=True)
-    ]
-
-    # ---- Top paying customers in range ----
-    top_paying_rows: List[Dict[str, Any]] = []
-    if customer_ids:
-        payment_match: Dict[str, Any] = {
-            "customer_id": {"$in": customer_ids},
-            "payment_type": "PRODUCT",
-            "date": {"$gte": start_date_str, "$lte": end_date_str},
-        }
-        if manager_variants:
-            payment_match["manager_id"] = {"$in": manager_variants}
-        if agent_id:
-            payment_match["agent_id"] = agent_id
-        elif branch and branch_agent_ids:
-            payment_match["agent_id"] = {"$in": branch_agent_ids}
-
-        pay_pipeline = [
-            {"$match": payment_match},
-            {
-                "$group": {
-                    "_id": "$customer_id",
-                    "total": {"$sum": {"$toDouble": {"$ifNull": ["$amount", 0]}}},
-                }
-            },
-            {"$sort": {"total": -1}},
-            {"$limit": 10},
-        ]
-        customer_by_id = {str(c["_id"]): c for c in customers}
-        for row in payments_col.aggregate(pay_pipeline):
-            cid = str(row["_id"])
-            cust = customer_by_id.get(cid) or {}
-            agent_key = str(cust.get("agent_id") or "")
-            agent_doc = agent_map_for_customers.get(agent_key) or {}
-            top_paying_rows.append({
-                "name": cust.get("name") or "Customer",
-                "phone": cust.get("phone_number") or "",
-                "branch": _branch_from_agent_doc(agent_doc, manager_map),
-                "agent": agent_doc.get("name") or "Unknown",
-                "amount": round(_as_float(row.get("total")), 2),
-            })
-
-    # ---- Stock cost value ----
-    stock_query: Dict[str, Any] = {}
-    if manager_variants:
-        stock_query["manager_id"] = {"$in": manager_variants}
-    if branch:
-        manager_ids = _manager_ids_for_branch(branch)
-        if manager_ids:
-            if "manager_id" in stock_query:
-                filtered = [mid for mid in manager_ids if mid in stock_query["manager_id"]["$in"]]
-                stock_query["manager_id"] = {"$in": filtered} if filtered else {"$in": []}
-            else:
-                stock_query["manager_id"] = {"$in": manager_ids}
-        else:
-            stock_query["_id"] = {"$in": []}
-
-    stock_docs = list(
-        inventory_col.find(stock_query, {"qty": 1, "cost_price": 1, "initial_price": 1, "manager_id": 1})
-    )
-    stock_total = 0.0
-    for doc in stock_docs:
-        qty = _as_float(doc.get("qty"))
-        unit_cost = _as_float(doc.get("cost_price"))
-        if unit_cost <= 0:
-            unit_cost = _as_float(doc.get("initial_price"))
-        stock_total += qty * unit_cost
+    # Current physical stock, independent of the activity date range.
+    from services.insights_stock import current_stock_cost
+    stock = current_stock_cost(db, manager_id=manager_id, branch=branch, agent_id=agent_id)
+    stock_total = stock['total']
 
     trend_labels = sorted(set(list(profit_trend_map.keys()) + list(liability_trend_map.keys())))
     profit_trend = [round(profit_trend_map.get(day, 0.0), 2) for day in trend_labels]
     liability_trend = [round(liability_trend_map.get(day, 0.0), 2) for day in trend_labels]
 
     selected_agent_doc = None
-    if agent_id:
+    if agent_id and any(row['id'] == agent_id for row in _list_agents(manager_variants, branch or None, manager_map)):
         selected_agent_doc = users_col.find_one({"_id": _oid(agent_id)}, {"name": 1, "manager_id": 1})
 
     return jsonify(
@@ -662,6 +374,16 @@ def insights_data():
             "liability_count": liability_count,
             "stock_cost_total": round(stock_total, 2),
         },
+        stock_basis=stock,
+        liability_basis={
+            "calculation": "ongoing_customer_money_held",
+            "as_of": liability["as_of"],
+            "receipt_count": liability["receipt_count"],
+            "product_balance": liability["product_balance"], "susu_balance": liability["susu_balance"],
+            "deposits": liability["deposits"], "withdrawals_and_deductions": liability["withdrawals"],
+            "undated_receipts": liability["undated_receipts"],
+            "excluded_nonpositive_or_invalid": liability["excluded_nonpositive_or_invalid"],
+        },
         tables={
             "profit_by_branch": profit_by_branch_rows,
             "profit_by_agent": profit_by_agent_rows,
@@ -670,6 +392,7 @@ def insights_data():
             "top_owing": top_owing_rows,
             "top_paying": top_paying_rows,
             "dormant_customers": dormant_rows,
+            "customer_money_held": liability["customers"],
         },
         charts={
             "profit_by_branch": profit_by_branch_rows,

@@ -150,14 +150,19 @@
       color: #64748b;
       padding: 2.5rem 0;
     }
+    .insights-chart-plot{position:relative;flex:0 0 320px!important;height:320px;min-height:320px}
+    .insights-chart-plot canvas{position:absolute;inset:0;width:100%!important;height:100%!important}
+    .d-none{display:none!important}
+    @media(max-width:640px){.insights-chart-plot{flex-basis:260px!important;height:260px;min-height:260px}}
+    @media(min-width:1280px){.overflow-x-auto table{min-width:100%}}
   </style>
 </head>
 
 <body class="bg-bg-soft font-display text-slate-900">
   <div class="min-h-screen bg-bg-soft">
-    {% include "executive_sidebar.html" %}
+    {% if identity.role == 'manager' %}{% include 'manager_sidebar.html' %}{% elif identity.role == 'admin' %}{% include 'admin_sidebar.html' %}{% else %}{% include 'executive_sidebar.html' %}{% endif %}
 
-    <div class="lg:pl-[280px]">
+    <div class="{% if identity.role != 'manager' %}lg:pl-[280px]{% endif %}"{% if identity.role == 'manager' %} style="padding-top:72px"{% endif %}>
       <div id="pageLoader" class="page-loader">
         <div class="page-loader__swipe"></div>
         <div class="page-loader__content">
@@ -280,6 +285,7 @@
       </div>
     </section>
 
+    <div id="insightsError" role="alert" hidden style="margin:16px;padding:14px;border-radius:12px;background:#fff1f2;color:#9f1239"></div>
     <div id="sectionNav" class="sticky top-[68px] lg:top-[78px] z-30 bg-bg-soft/80 backdrop-blur">
       <div class="px-3 sm:px-5 lg:px-8 py-2">
         <div class="section-nav flex gap-2 overflow-x-auto">
@@ -345,8 +351,11 @@
               GHS <span id="liabilityTotal" class="js-money" data-value="0">0</span>
             </p>
             <p class="mt-1 text-xs text-slate-500">
-              <span id="liabilityCount" class="js-number" data-value="0">0</span> ongoing accounts
+              <span id="liabilityCount" class="js-number" data-value="0">0</span> ongoing customers with money held
             </p>
+            <p id="liabilityPeriodLabel" class="mt-2 text-xs text-slate-500">Current balance · all payment history</p>
+            <p id="liabilityBreakdown" class="mt-2 text-xs text-slate-600"></p>
+            <details class="mt-2 text-xs text-slate-500"><summary class="cursor-pointer font-semibold">How this is calculated</summary><p class="mt-2">Customer money still held for ongoing/uncompleted accounts: product payments less product refunds, plus remaining SUSU savings after cash withdrawals and company deductions. Completed/closed accounts and settled products are excluded. Product prices and unpaid amounts are never added.</p><p class="mt-2">This is a current balance across all payment history. The date filter controls profit, payment movements and top-paying customers; it does not discard older deposits from a customer's balance.</p></details>
           </div>
 
           <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft">
@@ -357,7 +366,8 @@
             <p class="mt-2 text-2xl font-extrabold text-navy">
               GHS <span id="stockCostTotal" class="js-money" data-value="0">0</span>
             </p>
-            <p class="mt-1 text-xs text-slate-500">Current inventory cost exposure</p>
+            <p id="stockCostCaption" class="mt-1 text-xs text-slate-500">Current on-hand stock at cost</p>
+            <p id="stockCostWarning" class="mt-2 text-xs text-amber-700" hidden></p>
           </div>
 
           <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft">
@@ -373,21 +383,21 @@
         <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
           <div class="chart-card min-h-[380px] h-full rounded-2xl border border-slate-200 bg-white p-4 shadow-soft flex flex-col xl:col-span-4">
             <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Profit Share by Branch</h2>
-            <div class="relative mt-3 flex-1 h-[320px]">
+            <div class="insights-chart-plot relative mt-3 flex-1 h-[320px]">
               <canvas id="profitShareChart" class="absolute inset-0"></canvas>
             </div>
             <div id="profitShareEmpty" class="chart-empty hidden">No profit data for selected filters.</div>
           </div>
           <div class="chart-card min-h-[380px] h-full rounded-2xl border border-slate-200 bg-white p-4 shadow-soft flex flex-col xl:col-span-4">
             <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Liability Share by Branch</h2>
-            <div class="relative mt-3 flex-1 h-[320px]">
+            <div class="insights-chart-plot relative mt-3 flex-1 h-[320px]">
               <canvas id="liabilityShareChart" class="absolute inset-0"></canvas>
             </div>
             <div id="liabilityShareEmpty" class="chart-empty hidden">No liability data for selected filters.</div>
           </div>
           <div class="chart-card min-h-[380px] h-full rounded-2xl border border-slate-200 bg-white p-4 shadow-soft flex flex-col xl:col-span-4">
             <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Profit vs Liability (Branch)</h2>
-            <div class="relative mt-3 flex-1 h-[320px]">
+            <div class="insights-chart-plot relative mt-3 flex-1 h-[320px]">
               <canvas id="profitLiabilityStackChart" class="absolute inset-0"></canvas>
             </div>
             <div id="profitLiabilityStackEmpty" class="chart-empty hidden">No branch data to compare.</div>
@@ -398,10 +408,10 @@
           <div class="flex items-center justify-between">
             <div>
               <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Trend over Time</h2>
-              <p class="mt-1 text-xs text-slate-400">Daily profit and collections in the selected range.</p>
+              <p class="mt-1 text-xs text-slate-400">Daily profit and net customer-money movements in the selected range. Movements are separate from the current liability balance.</p>
             </div>
           </div>
-          <div class="relative mt-3 h-[300px] lg:h-[360px] flex-1">
+          <div class="insights-chart-plot relative mt-3 h-[300px] lg:h-[360px] flex-1">
             <canvas id="trendChart" class="absolute inset-0"></canvas>
           </div>
           <div id="trendEmpty" class="chart-empty hidden">No trend data for the selected range.</div>
@@ -411,7 +421,7 @@
       <section id="sec-branch-profit" class="section-anchor space-y-4">
         <div class="chart-card min-h-[380px] rounded-2xl border border-slate-200 bg-white p-4 shadow-soft h-full flex flex-col">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Branch Profit</h2>
-          <div class="relative mt-3 h-[320px] flex-1">
+          <div class="insights-chart-plot relative mt-3 h-[320px] flex-1">
             <canvas id="branchProfitChart" class="absolute inset-0"></canvas>
           </div>
           <div id="branchProfitEmpty" class="chart-empty hidden">No branch profit data.</div>
@@ -421,7 +431,7 @@
       <section id="sec-branch-liability" class="section-anchor space-y-4">
         <div class="chart-card min-h-[380px] rounded-2xl border border-slate-200 bg-white p-4 shadow-soft h-full flex flex-col">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Branch Liability</h2>
-          <div class="relative mt-3 h-[320px] flex-1">
+          <div class="insights-chart-plot relative mt-3 h-[320px] flex-1">
             <canvas id="branchLiabilityChart" class="absolute inset-0"></canvas>
           </div>
           <div id="branchLiabilityEmpty" class="chart-empty hidden">No branch liability data.</div>
@@ -442,7 +452,7 @@
               <button id="agentLiabilityTab" class="section-pill" type="button">Liability</button>
             </div>
           </div>
-          <div class="relative mt-3 h-[320px] flex-1">
+          <div class="insights-chart-plot relative mt-3 h-[320px] flex-1">
             <canvas id="agentChart" class="absolute inset-0"></canvas>
           </div>
           <div id="agentChartEmpty" class="chart-empty hidden">No agent data for the selected branch.</div>
@@ -534,9 +544,15 @@
       </section>
 
       <section id="sec-customers" class="section-anchor space-y-4">
+        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft">
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Customer Money Held</h2>
+          <p class="mt-1 text-xs text-slate-500">Current product and remaining SUSU balances. All rows reconcile to Total Liability.</p>
+          <div class="mt-3 overflow-x-auto" style="max-height:420px"><table class="w-full min-w-[620px] text-sm"><thead class="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th class="py-2">Customer</th><th class="py-2">Agent</th><th class="py-2 text-right">Product balance</th><th class="py-2 text-right">SUSU balance</th><th class="py-2 text-right">Total held</th></tr></thead><tbody id="customerMoneyHeld"></tbody></table></div>
+        </div>
         <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft">
             <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Top Owing Customers</h2>
+            <p class="mt-1 text-xs text-slate-500">Current unpaid product balances; these amounts are separate from Total Liability.</p>
             <div class="mt-3 overflow-x-auto">
               <table class="w-full min-w-[520px] text-sm">
                 <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
@@ -589,11 +605,15 @@
       <section id="sec-stock" class="section-anchor space-y-4">
         <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-slate-500">Stock Cost Summary</h2>
-          <p class="mt-2 text-sm text-slate-500">The total cost exposure across active inventory items.</p>
+          <p class="mt-2 text-sm text-slate-500">Remaining stock at each warehouse × its current unit cost. Receipts, deductions and transfers are netted first. Selling prices are excluded.</p>
+          <p class="mt-2 text-xs text-slate-500">This is current stock across all history. The activity date range does not change it. Manager and agent selections show their branch's stock; stock is held by warehouses rather than individual agents.</p>
           <div class="mt-3 rounded-xl border border-slate-100 bg-slate-50 p-4">
             <p class="text-xs uppercase tracking-wide text-slate-500">Current Stock Cost</p>
-            <p class="mt-1 text-xl font-semibold text-navy">GHS <span id="stockCostTotalInline" class="js-money" data-value="0">0</span></p>
+            <p class="mt-1 text-xl font-semibold text-navy">GHS <span id="stockCostTotalDetail" class="js-money" data-value="0">0</span></p>
           </div>
+          <p id="stockCostSource" class="mt-3 text-xs text-slate-500"></p>
+          <p id="stockCostDetailsWarning" class="mt-2 text-xs text-amber-700" hidden></p>
+          <div class="mt-3 overflow-x-auto" style="max-height:420px"><table class="w-full min-w-[620px] text-sm"><thead class="text-left text-xs uppercase tracking-wide text-slate-500"><tr><th class="py-2">Product</th><th class="py-2">Branch / warehouse</th><th class="py-2 text-right">On hand</th><th class="py-2 text-right">Unit cost</th><th class="py-2 text-right">Stock cost</th></tr></thead><tbody id="stockCostRows"></tbody></table></div>
         </div>
       </section>
     </div>
@@ -669,7 +689,7 @@
       function setPresetRange(days) {
         var now = new Date();
         var start = new Date();
-        start.setDate(now.getDate() - days);
+        start.setUTCDate(now.getUTCDate() - days + 1);
         if (startDate) startDate.value = isoDate(start);
         if (endDate) endDate.value = isoDate(now);
       }
@@ -692,7 +712,7 @@
       }
 
       function updateFilterSummary() {
-        var managerText = managerFilter && managerFilter.value ? managerFilter.options[managerFilter.selectedIndex].text : "All managers";
+        var managerText = managerFilter && managerFilter.value ? (managerFilter.options ? managerFilter.options[managerFilter.selectedIndex].text : 'My team') : "All managers";
         var branchText = branchFilter && branchFilter.value ? branchFilter.value : "All branches";
         var agentText = agentFilter && agentFilter.value ? agentFilter.options[agentFilter.selectedIndex].text : "All agents";
         if (filterSummary) {
@@ -716,7 +736,7 @@
         tbody.innerHTML = "";
         if (!rows || !rows.length) {
           var tr = document.createElement("tr");
-          tr.innerHTML = '<td class="py-3 text-sm text-slate-400" colspan="4">' + (emptyLabel || "No data yet.") + '</td>';
+          tr.innerHTML = '<td class="py-3 text-sm text-slate-400" colspan="' + (tbody.closest('table').querySelectorAll('thead th').length || 4) + '">' + (emptyLabel || "No data yet.") + '</td>';
           tbody.appendChild(tr);
           return;
         }
@@ -828,7 +848,7 @@
             labels: [],
             datasets: [
               { label: "Profit", data: [], borderColor: "#16a34a", backgroundColor: "rgba(22,163,74,0.18)", tension: 0.35, fill: true, pointRadius: 3 },
-              { label: "Collections", data: [], borderColor: "#0284c7", backgroundColor: "rgba(2,132,199,0.12)", tension: 0.35, fill: true, pointRadius: 3 }
+              { label: "Net customer-money movement", data: [], borderColor: "#0284c7", backgroundColor: "rgba(2,132,199,0.12)", tension: 0.35, fill: true, pointRadius: 3 }
             ]
           },
           options: {
@@ -999,8 +1019,37 @@
       function applyData(payload) {
         currentPayload = payload;
         var summary = payload.summary || {};
-        var tables = payload.tables || {};
+        var tables = {};
+        Object.keys(payload.tables || {}).forEach(function(name){
+          tables[name] = payload.tables[name].map(function(row){
+            var safe = {};
+            Object.keys(row).forEach(function(field){
+              safe[field] = typeof row[field] === 'string' ? row[field].replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }) : row[field];
+            });
+            return safe;
+          });
+        });
         var chartsData = payload.charts || {};
+        var basis = payload.liability_basis || {};
+        var moneyLabel = function(value){ return 'GHS ' + Number(value || 0).toLocaleString('en-GH',{minimumFractionDigits:2,maximumFractionDigits:2}); };
+        var stock = payload.stock_basis || {};
+        var escapeStock = function(value){ return String(value || '').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+        document.getElementById('stockCostCaption').textContent = (stock.units || 0) + ' units · ' + (stock.products || 0) + ' products on hand';
+        document.getElementById('stockCostSource').textContent = (stock.source === 'inventory_products' ? 'V2 warehouse stock' : 'Legacy stock') + ' · ' + (stock.branch || 'All branches') + ' · net remaining quantity × latest positive unit cost per warehouse';
+        var stockWarnings = [];
+        if (stock.missing_cost_units) stockWarnings.push(stock.missing_cost_units + ' units have no valid cost; their value is excluded, so this total is incomplete.');
+        if (stock.negative_positions) stockWarnings.push(stock.negative_positions + ' stock positions are negative and need reconciliation.');
+        if (stock.invalid_entries) stockWarnings.push(stock.invalid_entries + ' entries have invalid quantities and need review.');
+        ['stockCostWarning','stockCostDetailsWarning'].forEach(function(id){ var element = document.getElementById(id); element.hidden = !stockWarnings.length; element.textContent = stockWarnings.join(' '); });
+        renderSimpleTable('stockCostRows', (stock.rows || []).map(function(row){
+          return '<td class="py-2 font-medium">' + escapeStock(row.name) + '</td><td class="py-2">' + escapeStock(row.branch) + ' / ' + escapeStock(row.location) + '</td><td class="py-2 text-right">' + Number(row.quantity).toLocaleString() + '</td><td class="py-2 text-right">' + (row.unit_cost === null ? 'Cost missing' : moneyLabel(row.unit_cost)) + '</td><td class="py-2 text-right">' + (row.unit_cost === null ? 'Not valued' : moneyLabel(row.value)) + '</td>';
+        }), 'No stock on hand for this scope.');
+        document.getElementById('liabilityBreakdown').textContent = 'Product funds ' + moneyLabel(basis.product_balance) + ' · SUSU balance ' + moneyLabel(basis.susu_balance);
+        document.getElementById('liabilityPeriodLabel').textContent = 'Current balance as of ' + (basis.as_of || '') + ' · all payment history';
+        renderSimpleTable('customerMoneyHeld', (tables.customer_money_held || []).map(function(row){
+          return '<td class="py-2 font-medium">' + row.name + '</td><td class="py-2">' + row.agent + '</td>' +
+            ['product_balance','susu_balance','amount'].map(function(field){ return '<td class="py-2 text-right"><span class="js-money" data-value="' + row[field] + '"></span></td>'; }).join('');
+        }), 'No customer money is currently held for the selected team.');
 
         var profitTotal = document.getElementById("profitTotal");
         var liabilityTotal = document.getElementById("liabilityTotal");
@@ -1009,6 +1058,7 @@
         var profitInline = document.getElementById("profitTotalInline");
         var liabilityInline = document.getElementById("liabilityTotalInline");
         var stockCostInline = document.getElementById("stockCostTotalInline");
+        var stockCostDetail = document.getElementById("stockCostTotalDetail");
 
         if (profitTotal) profitTotal.setAttribute("data-value", summary.profit_total || 0);
         if (liabilityTotal) liabilityTotal.setAttribute("data-value", summary.liability_total || 0);
@@ -1017,6 +1067,7 @@
         if (profitInline) profitInline.setAttribute("data-value", summary.profit_total || 0);
         if (liabilityInline) liabilityInline.setAttribute("data-value", summary.liability_total || 0);
         if (stockCostInline) stockCostInline.setAttribute("data-value", summary.stock_cost_total || 0);
+        if (stockCostDetail) stockCostDetail.setAttribute("data-value", summary.stock_cost_total || 0);
 
         if (rangeLabel && payload.range) {
           rangeLabel.textContent = payload.range.label || "Range";
@@ -1137,15 +1188,21 @@
         updateFilterSummary();
         var url = "/reports/insights/data?" + buildQuery();
         fetch(url, { headers: { "X-Requested-With": "XMLHttpRequest" } })
-          .then(function(res){ return res.json(); })
+          .then(function(res){
+            if (!res.headers.get('content-type') || res.headers.get('content-type').indexOf('application/json') < 0) throw new Error('Check your session and refresh the report.');
+            return res.json();
+          })
           .then(function(payload){
             if (!payload || !payload.ok) {
               throw new Error(payload && payload.message ? payload.message : "Failed to load data");
             }
             applyData(payload);
+            document.getElementById('insightsError').hidden = true;
           })
           .catch(function(err){
-            console.error(err);
+            var errorBox = document.getElementById('insightsError');
+            errorBox.textContent = err.message + ' The previous report, if visible, has not been updated with these filters.';
+            errorBox.hidden = false;
           })
           .finally(function(){
             setTimeout(function(){
@@ -1167,7 +1224,10 @@
         });
       }
 
-      if (managerFilter) managerFilter.addEventListener("change", fetchData);
+      if (managerFilter) managerFilter.addEventListener("change", function(){
+        if (agentFilter) agentFilter.value = '';
+        fetchData();
+      });
       if (branchFilter) branchFilter.addEventListener("change", function(){
         if (agentFilter) agentFilter.value = "";
         fetchData();
@@ -1177,7 +1237,7 @@
       if (refreshFilters) refreshFilters.addEventListener("click", fetchData);
       if (resetFilters) {
         resetFilters.addEventListener("click", function(){
-          if (managerFilter) managerFilter.value = "";
+          if (managerFilter && managerFilter.tagName === 'SELECT') managerFilter.value = "";
           if (branchFilter) branchFilter.value = "";
           if (agentFilter) agentFilter.value = "";
           if (rangeFilter) rangeFilter.value = "30";

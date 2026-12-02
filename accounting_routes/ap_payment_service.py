@@ -132,7 +132,8 @@ def pay_ap_bill(*, bill_id: str, account_id: str, amount: float, payment_date: d
         "created_by": {"user_id": actor.get("user_id"), "name": actor.get("name"), "role": actor.get("role")},
     }
     result = bills_col.update_one(
-        {"_id": bill_oid, "paid": bill.get("paid")},
+        {"_id": bill_oid, "paid": bill.get("paid"), "amount": bill.get("amount"),
+         "balance": bill.get("balance"), "status": bill.get("status")},
         {"$set": {"paid": new_paid, "balance": new_balance, "status": new_status, "updated_at": datetime.utcnow()}, "$push": {"payment_history": payment_entry}},
     )
     if not result.modified_count:

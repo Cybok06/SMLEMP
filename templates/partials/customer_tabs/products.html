@@ -83,14 +83,16 @@
             {% if purchase.progress is not none %}
             <div class="mt-3">
               <div class="d-flex justify-content-between small muted mb-1">
-                <span>Progress</span>
+                <span>Time progress</span>
                 <span class="progress-label">{{ purchase.progress|int }}%</span>
               </div>
-              <div class="progress">
+              <div class="progress" role="progressbar" aria-label="Time progress for {{ purchase.product.name or 'product' }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ purchase.progress|int }}">
                 <div class="progress-bar bg-primary" data-progress="{{ purchase.progress|int }}" style="width:0%"></div>
               </div>
             </div>
             {% endif %}
+
+            {% include 'partials/customer_payment_progress.html' %}
 
             <div class="mt-3 d-flex flex-wrap gap-2">
               {% if purchase.delivery_evidence and purchase.delivery_evidence.url %}

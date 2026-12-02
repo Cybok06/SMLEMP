@@ -10,6 +10,7 @@ from bson import ObjectId
 from flask import Blueprint, Response, jsonify, render_template, request
 
 from db import db
+from services.ap_bill_periods import ap_bill_period_query, ap_bill_period_amount
 from accounting_services import prepayment_amortization_for_period, accruals_for_period
 from expense_categories import MANAGER_EXPENSE_CATEGORIES
 
@@ -573,18 +574,18 @@ def _sum_returns_inwards(start_dt: datetime, end_dt: datetime, branch_id: Option
 
 
 def _sum_ap_bills(start_dt: datetime, end_dt: datetime, branch_id: Optional[str]) -> float:
-    q: Dict[str, Any] = {"bill_date_dt": {"$gte": start_dt, "$lte": end_dt}}
+    q: Dict[str, Any] = ap_bill_period_query(start_dt, end_dt)
     if branch_id and _field_exists(ap_bills_col, "branch_id"):
         branch_str, branch_oid = _normalize_branch_id(branch_id)
         if branch_str:
             q["branch_id"] = branch_oid or branch_str
 
     total = 0.0
-    for d in ap_bills_col.find(q, {"amount": 1, "status": 1}):
+    for d in ap_bills_col.find(q, {"amount": 1, "status": 1, "bill_date_dt": 1, "bill_date": 1, "created_at": 1, "amount_history": 1}):
         status = (d.get("status") or "").lower()
         if status in ("draft", "voided", "cancelled"):
             continue
-        total += _safe_float(d.get("amount"))
+        total += ap_bill_period_amount(d, start_dt, end_dt)
     return total
 
 

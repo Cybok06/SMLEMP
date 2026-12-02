@@ -334,7 +334,7 @@
           </div>
 
           <div class="att-actions">
-            <button class="att-action-btn" data-action="report_to_work">
+            <button class="att-action-btn" data-action="report_to_work" disabled>
               <div class="att-action-main">
                 <div class="att-action-icon report"><i class="bi bi-door-open"></i></div>
                 <div class="att-action-copy">
@@ -345,7 +345,7 @@
               <div class="att-action-time" id="time-report_to_work">--</div>
             </button>
 
-            <button class="att-action-btn" data-action="lunch_start">
+            <button class="att-action-btn" data-action="lunch_start" disabled>
               <div class="att-action-main">
                 <div class="att-action-icon lunch-out"><i class="bi bi-cup-hot"></i></div>
                 <div class="att-action-copy">
@@ -356,7 +356,7 @@
               <div class="att-action-time" id="time-lunch_start">--</div>
             </button>
 
-            <button class="att-action-btn" data-action="lunch_return">
+            <button class="att-action-btn" data-action="lunch_return" disabled>
               <div class="att-action-main">
                 <div class="att-action-icon lunch-in"><i class="bi bi-arrow-return-left"></i></div>
                 <div class="att-action-copy">
@@ -367,7 +367,7 @@
               <div class="att-action-time" id="time-lunch_return">--</div>
             </button>
 
-            <button class="att-action-btn" data-action="leave_office">
+            <button class="att-action-btn" data-action="leave_office" disabled>
               <div class="att-action-main">
                 <div class="att-action-icon leave"><i class="bi bi-box-arrow-right"></i></div>
                 <div class="att-action-copy">
@@ -442,7 +442,7 @@
     function fmtTime(value){
       if(!value) return '--';
       try{
-        return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        return new Date(value).toLocaleTimeString('en-GH', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Accra' });
       }catch(_){
         return value;
       }
@@ -500,7 +500,7 @@
         item.className = 'att-history-row';
         item.innerHTML = `
           <div class="att-history-top">
-            <p class="att-history-date">${fmtDate(row.attendance_date)}</p><small>${row.schedule?.is_late ? 'Late by '+row.schedule.late_minutes+' min' : row.schedule?.expected_start_at ? 'On time' : 'Schedule not captured'}</small>
+            <p class="att-history-date">${fmtDate(row.attendance_date)}</p><small>${row.schedule?.is_late ? 'Late by '+row.schedule.late_minutes+' min' : row.schedule?.scheduled_day === false ? 'Non-workday' : row.schedule?.expected_start_at ? 'On time' : 'Schedule not captured'}</small>
             <div class="att-status-pill ${row.status?.tone || 'muted'}">
               <i class="bi bi-dot"></i><span>${row.status?.label || 'Not Reported'}</span>
             </div>
@@ -516,6 +516,7 @@
       });
     }
 
+    let savingAttendance = false;
     function bindActionButtons(attendance){
       document.querySelectorAll('[data-action]').forEach(btn => {
         const action = btn.getAttribute('data-action');
@@ -529,6 +530,7 @@
         if(action === 'leave_office' && attendance?.report_to_work_at && !attendance?.leave_office_at) btn.disabled = false;
         if(action !== 'report_to_work' && !attendance?.report_to_work_at) btn.disabled = true;
         if(action === 'lunch_return' && !attendance?.lunch_start_at) btn.disabled = true;
+        if(savingAttendance) btn.disabled = true;
       });
     }
 
@@ -550,7 +552,9 @@
     }
 
     async function submitAction(action, btn){
-      btn.disabled = true;
+      if(savingAttendance) return;
+      savingAttendance = true;
+      document.querySelectorAll('[data-action]').forEach(button => { button.disabled = true; });
       const original = btn.innerHTML;
       btn.innerHTML = `<div class="att-action-main"><div class="att-action-icon report"><i class="bi bi-arrow-repeat"></i></div><div class="att-action-copy"><strong>Saving...</strong><span>Please wait</span></div></div>`;
       try{
@@ -571,8 +575,12 @@
       }catch(err){
         showToast(err.message || 'Unable to save attendance.', true);
       }finally{
+        savingAttendance = false;
         btn.innerHTML = original;
-        await loadToday().catch(()=>{btn.disabled=false;});
+        await loadToday().catch(()=>{
+          document.querySelectorAll('[data-action]').forEach(button => { button.disabled = true; });
+          showToast('Unable to refresh attendance. Use Refresh before logging again.', true);
+        });
       }
     }
 

@@ -88,6 +88,58 @@ def id_values(values):
     return list(variants)
 
 
+def is_customer_payment(payment):
+    """Positive contributions establish membership; payouts/zero rows do not."""
+    if str(payment.get('payment_type') or '').strip().upper() == 'WITHDRAWAL':
+        return False
+    value = payment.get('amount')
+    if hasattr(value, 'to_decimal'):
+        value = value.to_decimal()
+    return number(value) > 0
+
+
+def paying_customer_cohort(customers_col, payments_col, customer_query):
+    """Current owners, qualified by a real payment at any time/under any agent.
+
+    Do not trust lead_stage, a saved SUSU rate or an unpaid product assignment as
+    proof of a payment. Normalize legacy string/ObjectId references once.
+    """
+    customers = list(customers_col.find(customer_query, {'agent_id': 1}))
+    actual_ids = {str(row['_id']): row['_id'] for row in customers}
+    qualified = set()
+    last_dates = {}
+    if customers:
+        for row in payments_col.find({'customer_id': {'$in': id_values(actual_ids.values())}},
+                                     {'customer_id': 1, 'payment_type': 1, 'amount': 1, 'date': 1}):
+            if not is_customer_payment(row):
+                continue
+            cid = str(row['customer_id'])
+            qualified.add(cid)
+            stamp = row.get('date')
+            if stamp and (cid not in last_dates or str(stamp) > str(last_dates[cid])):
+                last_dates[cid] = stamp
+    owners = {str(row['_id']): str(row.get('agent_id') or '') for row in customers if str(row['_id']) in qualified}
+    by_agent = defaultdict(set)
+    for cid, owner in owners.items():
+        by_agent[owner].add(cid)
+    return {'ids': qualified, 'owners': owners, 'by_agent': by_agent, 'last_dates': last_dates,
+            'query': {'$and': [customer_query, {'_id': {'$in': [actual_ids[cid] for cid in qualified]}}]}}
+
+
+def customer_attendance(payments_col, cohort, payment_query):
+    """Distinct paying customers attended by their current owner in this period."""
+    by_agent = defaultdict(set)
+    if cohort['ids']:
+        query = {**payment_query, 'customer_id': {'$in': id_values(cohort['ids'])},
+                 'agent_id': {'$in': id_values(cohort['by_agent'])}}
+        for row in payments_col.find(query, {'customer_id': 1, 'agent_id': 1, 'payment_type': 1, 'amount': 1}):
+            cid = str(row['customer_id'])
+            owner = cohort['owners'].get(cid)
+            if owner == str(row.get('agent_id')) and is_customer_payment(row):
+                by_agent[owner].add(cid)
+    return {'ids': set().union(*by_agent.values()) if by_agent else set(), 'by_agent': by_agent}
+
+
 def customer_breakdowns(customers_col, payments_col, customer_query):
     """Classify the current portfolio, independently of the attendance period.
 

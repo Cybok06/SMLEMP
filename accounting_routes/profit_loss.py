@@ -11,6 +11,7 @@ import io
 import pdfkit
 import time
 from db import db
+from services.ap_bill_periods import ap_bill_period_query, ap_bill_period_amount
 from services.profit_loss_service import (
     compute_profit_loss,
     parse_period_from_args,
@@ -188,9 +189,7 @@ def _calc_cogs(start_dt: datetime, end_dt: datetime) -> dict:
     COGS from AP Bills ONLY.
     Exec Stock Entry is added on top separately.
     """
-    q: Dict[str, Any] = {
-        "bill_date_dt": {"$gte": start_dt, "$lte": end_dt}
-    }
+    q: Dict[str, Any] = ap_bill_period_query(start_dt, end_dt)
 
     docs = list(ap_bills_col.find(q).sort("bill_date_dt", 1))
 
@@ -202,7 +201,7 @@ def _calc_cogs(start_dt: datetime, end_dt: datetime) -> dict:
         if status == "draft":
             continue
 
-        amt = _safe_float(d.get("amount"))
+        amt = ap_bill_period_amount(d, start_dt, end_dt)
         total_cogs += amt
 
         vendor = (d.get("vendor_name") or d.get("vendor") or "Unknown Vendor").strip()

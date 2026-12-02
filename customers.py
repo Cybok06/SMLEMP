@@ -12,6 +12,7 @@ from bson.objectid import ObjectId
 
 from services.payment_receipt_tracking import receipt_tracking
 from db import db
+from services.customer_payment_progress import payment_progress
 import os
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.pagesizes import A4, landscape
@@ -1471,6 +1472,7 @@ def customer_profile(customer_id):
 
         purchase["amount_paid"] = product_paid
         purchase["amount_left"] = product_left
+        purchase["payment_progress"] = payment_progress(product_total, product_paid)
         purchase["can_submit"] = (product_left == 0)
         if purchase.get("product", {}).get("status") == "closed":
             purchase["can_submit"] = False

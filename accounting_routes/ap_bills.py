@@ -654,8 +654,9 @@ def add_amount(bill_id: str):
 
     entry = _append_amount_history_entry(delta_amount=delta, note=note, date_dt=dt)
 
-    bills_col.update_one(
-        {"_id": oid},
+    result = bills_col.update_one(
+        {"_id": oid, "amount": bill.get("amount"), "paid": bill.get("paid"),
+         "balance": bill.get("balance"), "status": bill.get("status")},
         {
             "$set": {
                 "amount": new_amount,
@@ -667,6 +668,8 @@ def add_amount(bill_id: str):
         },
     )
 
+    if result.matched_count != 1:
+        return jsonify(ok=False, message="The bill changed while the amount was being added. Refresh and try again."), 409
     return jsonify(ok=True, amount=new_amount, balance=new_balance, status=new_status)
 
 

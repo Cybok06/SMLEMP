@@ -421,7 +421,7 @@
                 <th>Type</th>
                 <th>Date</th>
                 <th>End Date</th>
-                <th>Progress</th>
+                <th>Time &amp; payment progress</th>
             </tr>
             {% for purchase in customer.purchases %}
                 <tr>
@@ -435,6 +435,7 @@
                     <td>{{ purchase.purchase_date[:10] }}</td>
                     <td>{{ purchase.end_date or 'N/A' }}</td>
                     <td>
+                        <div style="font-size:12px;margin-bottom:5px">Time progress: {{ purchase.product.progress|default(0)|int }}%</div>
                         <div style="background: #e9ecef; height: 10px; border-radius: 4px; overflow: hidden;">
 {% set raw_progress = purchase.product.progress if purchase.product.progress is defined else 0 %}
 {% set rounded_progress = (raw_progress // 10) * 10 %}
@@ -442,6 +443,7 @@
     <div class="progress-fill w-{{ rounded_progress }}"></div>
 </div>
                         </div>
+                        {% include 'partials/customer_payment_progress.html' %}
                     </td>
      <button class="small-btn penalty-btn" data-index="{{ loop.index0 }}">
     Add Penalty

@@ -1,0 +1,10 @@
+{% set paid_percent = purchase.payment_progress if purchase.payment_progress is defined else none %}
+<div class="customer-payment-progress" style="margin-top:12px;min-width:150px;text-align:left" data-payment-progress="{{ paid_percent if paid_percent is not none else '' }}">
+  <div style="display:flex;justify-content:space-between;gap:12px;font-size:12px;margin-bottom:5px">
+    <span>Payment progress</span><strong>{{ '{:g}'.format(paid_percent) ~ '%' if paid_percent is not none else 'N/A' }}</strong>
+  </div>
+  <div role="progressbar" aria-label="Payment progress for {{ purchase.product.name or 'product' }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ paid_percent if paid_percent is not none else 0 }}" aria-valuetext="{{ '{:g}'.format(paid_percent) ~ '% paid' if paid_percent is not none else 'Unavailable: product total is missing or zero' }}" style="height:8px;border-radius:999px;background:#e3ece8;overflow:hidden">
+    <div style="height:100%;border-radius:999px;background:#198754;width:{{ paid_percent if paid_percent is not none else 0 }}%"></div>
+  </div>
+  <div style="font-size:11px;margin-top:5px;opacity:.8">{% if paid_percent is not none %}GHS {{ '{:,.2f}'.format(purchase.amount_paid or 0) }} paid of GHS {{ '{:,.2f}'.format((purchase.product.total or 0)|float) }}{% else %}Payment progress requires a product total.{% endif %}</div>
+</div>

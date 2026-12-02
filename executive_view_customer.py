@@ -2,6 +2,7 @@ from flask import Blueprint, render_template, redirect, url_for, flash
 from bson.objectid import ObjectId
 from datetime import datetime
 from db import db
+from services.customer_payment_progress import payment_progress, product_net_paid
 
 executive_view_bp = Blueprint("executive_view", __name__)
 
@@ -23,7 +24,7 @@ def executive_customer_profile(customer_id):
     purchases = customer.get('purchases', [])
     total_debt = sum(int(p['product'].get('total', 0)) for p in purchases if 'product' in p)
 
-    all_payments = list(payments_col.find({"customer_id": customer_object_id}))
+    all_payments = list(payments_col.find({"customer_id": {"$in": [customer_object_id, str(customer_object_id)]}}))
     deposits = sum(p.get("amount", 0) for p in all_payments if p.get("payment_type") != "WITHDRAWAL")
     withdrawals = [p for p in all_payments if p.get("payment_type") == "WITHDRAWAL"]
     withdrawn_amount = sum(p.get("amount", 0) for p in withdrawals)
@@ -38,7 +39,9 @@ def executive_customer_profile(customer_id):
     total_penalty = round(sum(p.get("amount", 0) for p in penalties), 2)
 
     # Add progress to each product
-    for p in purchases:
+    for index, p in enumerate(purchases):
+        p['amount_paid'] = product_net_paid(all_payments, index)
+        p['payment_progress'] = payment_progress(p.get('product', {}).get('total'), p['amount_paid'])
         try:
             start = datetime.strptime(p.get("purchase_date", "")[:10], "%Y-%m-%d")
             end = datetime.strptime(p.get("end_date", "")[:10], "%Y-%m-%d")

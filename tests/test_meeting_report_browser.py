@@ -40,8 +40,8 @@ def test_report_displays_collection_and_current_customer_breakdowns(report_app):
             page.locator('#filterMonth').select_option('10')
             page.locator('button[onclick="loadSelectedAgentMetrics()"]' ).click()
             for selector, value in [('#tileSales', '50.00'), ('#tileSalesSusu', '20.00'),
-                ('#tileSalesProducts', '30.00'), ('#tileAttendance', '2 / 5'),
-                ('#tileAttendanceRate', '40.0%'), ('#tileCustomersActive', '2'), ('#tileCustomersCompleted', '3')]:
+                ('#tileSalesProducts', '30.00'), ('#tileAttendance', '2 / 3'),
+                ('#tileAttendanceRate', '66.7%'), ('#tileCustomersActive', '2'), ('#tileCustomersCompleted', '1')]:
                 playwright.expect(page.locator(selector)).to_have_text(value)
             playwright.expect(page.locator('#tileDeliveriesDone')).to_have_text('1')
             playwright.expect(page.locator('[data-manager-support]').first).to_be_hidden()
@@ -58,12 +58,13 @@ def test_report_displays_collection_and_current_customer_breakdowns(report_app):
             playwright.expect(page.locator('#tileSalesSusu')).to_have_text('0.00')
             playwright.expect(page.locator('#tileSalesProducts')).to_have_text('100.00')
             playwright.expect(page.locator('#tileCustomersActive')).to_have_text('2')
-            playwright.expect(page.locator('#tileCustomersCompleted')).to_have_text('3')
+            playwright.expect(page.locator('#tileCustomersCompleted')).to_have_text('1')
             playwright.expect(page.locator('#tileDeliveriesDone')).to_have_text('0')
             page.locator('#filterMonth').select_option('10')
             playwright.expect(page.locator('#tileSales')).to_have_text('50.00')
             screenshot = Path(__file__).resolve().parents[1] / '.test-tools/meeting-report-breakdowns.png'
             screenshot.parent.mkdir(exist_ok=True)
+            page.mouse.move(0, 0)
             page.locator('#reportContent').screenshot(path=str(screenshot))
             page.goto(base + '/meeting-report/agent-performance')
             page.locator('#managerFilter').select_option(str(manager))
@@ -74,7 +75,7 @@ def test_report_displays_collection_and_current_customer_breakdowns(report_app):
             playwright.expect(page.locator('#sumSalesProducts')).to_have_text('30.00')
             playwright.expect(page.locator('#sumDeliveriesDone')).to_have_text('1')
             playwright.expect(page.locator('#teamBody')).to_contain_text('Active: 2')
-            playwright.expect(page.locator('#teamBody')).to_contain_text('Completed: 3')
+            playwright.expect(page.locator('#teamBody')).to_contain_text('Completed: 1')
             assert not errors, errors
             browser.close()
     finally:

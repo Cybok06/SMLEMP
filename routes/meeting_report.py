@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, date
 import calendar
 
 from db import db
-from services.meeting_report_metrics import customer_breakdowns, payment_category, manager_support_metrics, deliveries_by_agent
+from services.meeting_report_metrics import (customer_breakdowns, payment_category, manager_support_metrics,
+                                           deliveries_by_agent, paying_customer_cohort, customer_attendance, id_values)
 
 meeting_report_bp = Blueprint("meeting_report", __name__, url_prefix="/meeting-report")
 
@@ -991,18 +992,16 @@ def agent_metrics():
     )
 
     # Customers under this agent/manager (ALL TIME)
-    if scope == "agent":
-        cust_q = {"agent_id": subject["id"]}
-    else:
-        cust_q = {"agent_id": {"$in": agent_ids}}
-
+    cust_q = {"agent_id": {"$in": id_values(agent_ids)}}
+    cohort = paying_customer_cohort(customers_col, payments_col, cust_q)
+    cust_q = cohort['query']
     portfolio = customer_breakdowns(customers_col, payments_col, cust_q)
     customer_breakdown = {key: sum(row[key] for row in portfolio.values()) for key in ('active', 'completed')}
     total_customers = sum(customer_breakdown.values())
 
     # Active customers IN RANGE (based on payments)
-    active_customer_ids = payments_col.distinct("customer_id", pay_q)
-    active_customers = len(active_customer_ids) if active_customer_ids else 0
+    active_customer_ids = customer_attendance(payments_col, cohort, pay_q)['ids']
+    active_customers = len(active_customer_ids)
     attendance_rate = (active_customers / total_customers * 100) if total_customers > 0 else 0.0
     inactive_customers_count = max(total_customers - active_customers, 0)
 
@@ -1010,7 +1009,7 @@ def agent_metrics():
     top_active = []
     if totals_by_customer:
         sorted_items = sorted(
-            totals_by_customer.items(),
+            ((cid, amount) for cid, amount in totals_by_customer.items() if cid in active_customer_ids),
             key=lambda kv: kv[1],
             reverse=True
         )[:5]
@@ -1055,13 +1054,7 @@ def agent_metrics():
             if cid_str in active_id_set:
                 continue
 
-            # Only fetch last payment if we actually use this customer
-            last_pay = payments_col.find_one(
-                {"customer_id": c["_id"], "payment_type": {"$ne": "WITHDRAWAL"}},
-                sort=[("date", -1)],
-                projection={"date": 1},
-            )
-            last_date = last_pay.get("date") if last_pay else None
+            last_date = cohort['last_dates'].get(cid_str)
             inactive.append({
                 "name": c.get("name", "Unknown"),
                 "phone": c.get("phone_number", "N/A"),
@@ -1165,7 +1158,7 @@ def agent_metrics():
             except Exception:
                 pass
 
-        c_active_ids = payments_col.distinct("customer_id", c_pay_q)
+        c_active_ids = customer_attendance(payments_col, cohort, c_pay_q)['ids']
         c_active_customers = len(c_active_ids) if c_active_ids else 0
 
         def _pct_change(new, old):
@@ -1386,7 +1379,6 @@ def team_metrics():
                 },
                 "total_amount_day": {"$sum": "$amount"},
                 "payments_count_day": {"$sum": 1},
-                "customers_in_day": {"$addToSet": "$customer_id"},
             }
         },
         {
@@ -1394,7 +1386,6 @@ def team_metrics():
                 "_id": "$_id.agent_id",
                 "total_amount": {"$sum": "$total_amount_day"},
                 "payments_count": {"$sum": "$payments_count_day"},
-                "customer_ids": {"$addToSet": "$customers_in_day"},
                 "work_days": {
                     "$sum": {
                         # >=10 payments in a day counts as a "work" day
@@ -1413,17 +1404,9 @@ def team_metrics():
     payments_by_agent = {}
     for doc in pay_stats:
         agent_key = doc["_id"]
-        # customer_ids is a list of sets, flatten
-        raw_sets = doc.get("customer_ids", [])
-        flat_customers = set()
-        for s in raw_sets:
-            for cid in s:
-                flat_customers.add(cid)
-
         payments_by_agent[agent_key] = {
             "total_amount": float(doc.get("total_amount", 0.0)),
             "payments_count": int(doc.get("payments_count", 0)),
-            "active_customers": len(flat_customers),
             "work_days": int(doc.get("work_days", 0)),
         }
 
@@ -1437,7 +1420,9 @@ def team_metrics():
         amounts[payment_category(entry['_id'])] += float(entry.get('amount') or 0)
 
     # ----- Total customers per agent (all time) -----
-    portfolio_by_agent = customer_breakdowns(customers_col, payments_col, {"agent_id": {"$in": agent_ids_str}})
+    cohort = paying_customer_cohort(customers_col, payments_col, {"agent_id": {"$in": id_values(agent_ids_str)}})
+    attended_by_agent = customer_attendance(payments_col, cohort, pay_match)['by_agent']
+    portfolio_by_agent = customer_breakdowns(customers_col, payments_col, cohort['query'])
     customers_by_agent = {key: sum(value.values()) for key, value in portfolio_by_agent.items()}
 
     # ----- Leads per agent in date range (from customers) -----
@@ -1600,7 +1585,7 @@ def team_metrics():
 
         total_amount = float(pay_info.get("total_amount", 0.0))
         payments_count = int(pay_info.get("payments_count", 0))
-        active_customers = int(pay_info.get("active_customers", 0))
+        active_customers = len(attended_by_agent.get(aid_str, set()))
         work_days = int(pay_info.get("work_days", 0))
 
         total_leads = int(lead_info.get("total_leads", 0))

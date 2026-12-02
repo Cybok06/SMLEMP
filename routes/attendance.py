@@ -91,7 +91,9 @@ def _compute_status(doc: Dict[str, Any]) -> Dict[str, Any]:
         label, tone = "Not Reported", "muted"
 
     next_action = None
-    if not report:
+    if leave:
+        next_action = None
+    elif not report:
         next_action = "report_to_work"
     elif lunch_start and not lunch_return:
         next_action = "lunch_return"
@@ -384,3 +386,26 @@ def work_time_analytics():
         serialized.append({**_serialize_doc(doc),"name":doc.get("name","Staff"),"user_id":doc["user_id"]})
     totals={key:sum(row[key] for row in rows) for key in ("reported_days","closed_days","late_days","approved_absence_days","approved_absence_occasions","missing_clock_in_days","pending_leave_requests")}
     return jsonify(ok=True,employees=rows,records=serialized,totals=totals,leaves=leaves,settings=settings(db),report_from=start.isoformat(),report_to=end.isoformat())
+
+
+@attendance_bp.get('/manager/agent-log-times')
+@role_required('manager')
+def agent_log_times_page():
+    if get_current_identity().get('role') != 'manager':
+        return 'Forbidden', 403
+    return render_template('agent_log_times.html', today_date=_today_str())
+
+
+@attendance_bp.get('/api/manager/agent-log-times')
+@role_required('manager')
+def agent_log_times_report():
+    identity = get_current_identity()
+    if identity.get('role') != 'manager':
+        return jsonify(ok=False, message='Forbidden'), 403
+    try:
+        start, end = range_dates(db, request.args)
+    except ValueError as error:
+        return jsonify(ok=False, message=str(error)), 400
+    from services.agent_log_times import manager_agent_report
+    report = manager_agent_report(db, identity['user_id'], start, end)
+    return jsonify(ok=True, **report)

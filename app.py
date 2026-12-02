@@ -137,6 +137,7 @@ from routes.cards_tracker import cards_tracker_bp
 from routes.product_cards import product_cards_bp
 from routes.printer_access import printer_access_bp
 from routes.printer_analysis import printer_analysis_bp
+from routes.printer_devices import printer_devices_bp
 from routes.agent_closed_cards import agent_closed_cards_bp
 from routes.completed_cards import completed_cards_bp
 from routes.agent_deliveries import agent_deliveries_bp
@@ -193,6 +194,7 @@ from routes.executive_archive_customers import executive_archive_customers_bp
 from routes.accounting_income import income_bp
 from hr_backend.hr_dashboard import hr_bp
 from routes.reports_insights import reports_insights_bp
+from routes.agent_handoff import agent_handoff_bp
 from cache_ext import cache
 from customer_support_backend.profile_api import customer_support_profile_bp
 from customer_support_backend.customers_api import customer_support_customers_bp
@@ -269,6 +271,8 @@ def load_user(user_id):
 
 @app.before_request
 def check_account_access():
+    if request.endpoint == 'agent_handoff.accept':
+        return None
     from services.public_assets import is_public_asset
     if is_public_asset():
         return None
@@ -343,6 +347,7 @@ app.register_blueprint(activation_leads_bp)
 app.register_blueprint(admin_activation_metrics_bp)
 app.register_blueprint(transfer_customer_bp)
 app.register_blueprint(reports_insights_bp)
+app.register_blueprint(agent_handoff_bp)
 app.register_blueprint(admin_transfer_customer_bp)
 app.register_blueprint(admin_profile_bp)
 app.register_blueprint(admin_complaints_bp)
@@ -365,6 +370,7 @@ app.register_blueprint(cards_tracker_bp)
 app.register_blueprint(product_cards_bp)
 app.register_blueprint(printer_access_bp)
 app.register_blueprint(printer_analysis_bp)
+app.register_blueprint(printer_devices_bp)
 
 # Inventory Orders
 app.register_blueprint(inventory_orders_bp)

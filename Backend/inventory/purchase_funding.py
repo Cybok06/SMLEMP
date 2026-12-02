@@ -20,17 +20,18 @@ def money(value):
 
 def funding_options():
     creditors = {}
-    for bill in db.ap_bills.find({}):
+    for bill in sorted(db.ap_bills.find({}), key=lambda row: str(row['_id'])):
+        if (bill.get('status') or '').lower() in ('cancelled', 'void'):
+            continue
         name = bill.get("vendor_name") or bill.get("vendor")
         if not name:
             continue
         currency = (bill.get("currency") or "GHS").upper().replace("GHC", "GHS")
-        key = (bill.get("vendor") or name, name, currency)
+        key = (str(bill.get("vendor") or name).strip().casefold(), currency)
         row = creditors.setdefault(key, {
             "id": str(bill["_id"]), "label": name, "currency": currency, "balance": 0.0,
         })
-        if bill.get("status") not in ("cancelled", "void"):
-            row["balance"] += max(float(bill.get("balance", float(bill.get("amount") or 0) - float(bill.get("paid") or 0)) or 0), 0)
+        row["balance"] += max(float(bill.get("balance", float(bill.get("amount") or 0) - float(bill.get("paid") or 0)) or 0), 0)
     return {"accounts": list_payment_accounts(), "creditors": [
         {**row, "balance": round(row["balance"], 2)}
         for row in sorted(creditors.values(), key=lambda row: row["label"].lower())
@@ -73,23 +74,50 @@ def create_funded_order(doc, payload, identity, sync_delivery=None):
                 raise ValueError("Selected creditor was not found.")
             if (creditor.get("currency") or "GHS").upper().replace("GHC", "GHS") != "GHS":
                 raise ValueError("Select a GHS creditor for this purchase.")
+            if (creditor.get('status') or '').lower() in ('cancelled', 'void'):
+                raise ValueError('Select an active creditor for this purchase.')
             name = creditor.get("vendor_name") or creditor.get("vendor")
-            bill_id = ObjectId()
-            bill_no = f"PO-{doc['_id']}"
-            db.ap_bills.insert_one({
-                "_id": bill_id, "bill_no": bill_no, "no": bill_no,
-                "vendor": creditor.get("vendor") or name, "vendor_name": name,
-                "reference": doc["po_number"], "purchase_order_id": doc["_id"],
-                "source": "inventory_purchase_order", "currency": "GHS",
-                "bill_date": now.strftime("%Y-%m-%d"), "bill_date_dt": now,
-                "due_date": due.strftime("%Y-%m-%d"), "due_date_dt": due,
-                "amount": amount, "paid": 0.0, "balance": amount, "status": "approved",
-                "notes": doc.get("notes") or "", "payment_history": [],
-                "amount_history": [{"type": "initial_amount", "amount": amount,
-                                    "note": doc["po_number"], "date": now, "created_at": now}],
-                "created_at": now, "created_by": actor,
-            }, session=session)
-            funding.update(label=name, billId=str(bill_id))
+            if not name:
+                raise ValueError('The selected creditor has no supplier name.')
+            try:
+                if creditor.get('amount') is None:
+                    raise ValueError()
+                old_amount = Decimal(str(creditor.get('amount') or 0))
+                old_paid = Decimal(str(creditor.get('paid') or 0))
+                if not all(value.is_finite() and value >= 0 for value in (old_amount, old_paid)):
+                    raise ValueError()
+                if creditor.get('balance') is not None:
+                    old_balance = Decimal(str(creditor['balance']))
+                    if not old_balance.is_finite() or abs(old_balance - max(old_amount-old_paid, Decimal(0))) > Decimal('0.005'):
+                        raise ValueError()
+                new_amount = (old_amount + Decimal(str(amount))).quantize(Decimal('0.01'))
+                new_balance = max(new_amount - old_paid, Decimal(0)).quantize(Decimal('0.01'))
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValueError('The selected creditor has invalid accounting totals. Review the bill before adding a purchase.')
+            old_status = (creditor.get('status') or '').lower()
+            status = 'overdue' if old_status == 'overdue' and old_amount > old_paid else ('partial' if old_paid > 0 else 'approved')
+            if new_balance == 0:
+                status = 'paid'
+            updates = {'amount': float(new_amount), 'balance': float(new_balance), 'status': status, 'updated_at': now}
+            # An unpaid account retains its original due date. Each new charge
+            # records its own due date; a settled account starts a new due period.
+            if old_amount <= old_paid or not (creditor.get('due_date') or creditor.get('due_date_dt')):
+                updates.update(due_date=due.strftime('%Y-%m-%d'), due_date_dt=due)
+            note = f"Inventory purchase {doc['po_number']} | Due {due:%Y-%m-%d}"
+            if doc.get('notes'):
+                note += ': ' + str(doc['notes'])
+            entry = {'type': 'add_amount', 'amount': amount, 'note': note, 'date': now, 'created_at': now,
+                     'source': 'inventory_purchase_order', 'purchase_order_id': doc['_id'],
+                     'purchase_order_no': doc['po_number'], 'supplier_id': doc.get('supplier_id'),
+                     'due_date': due.strftime('%Y-%m-%d'), 'due_date_dt': due,
+                     'created_by': {'user_id': actor, 'name': identity.get('name'), 'role': identity.get('role')}}
+            result = db.ap_bills.update_one(
+                {'_id': selection, 'amount': creditor.get('amount'), 'paid': creditor.get('paid'),
+                 'balance': creditor.get('balance'), 'status': creditor.get('status')},
+                {'$set': updates, '$push': {'amount_history': entry}}, session=session)
+            if result.matched_count != 1:
+                raise ValueError('The creditor balance changed. Refresh and retry this purchase.')
+            funding.update(label=name, billId=str(selection), dueDate=due.strftime('%Y-%m-%d'))
         else:
             # Writing the account serializes concurrent purchase postings before
             # checking the balance in the same transaction snapshot.

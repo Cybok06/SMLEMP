@@ -191,6 +191,8 @@
     <a href="{{ url_for('printer_access.page') }}" class="{% if request.path.startswith('/executive/printer-access') %}text-primary fw-bold{% endif %}"><i class="bi bi-printer"></i> Printer Access</a>
     <a href="{{ url_for('printer_analysis.page') }}" class="{% if request.path.startswith('/executive/printer-analysis') %}text-primary fw-bold{% endif %}"><i class="bi bi-bar-chart"></i> Printer Analysis</a>
 
+    <a href="/printers" class="{% if request.path in ['/printers', '/printer-devices'] %}text-primary fw-bold{% endif %}"><i class="bi bi-printer"></i> Printers</a>
+
     <!-- Finance -->
     <div class="nav-section">Finance</div>
 

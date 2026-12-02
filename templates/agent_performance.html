@@ -810,7 +810,7 @@
         <td class="text-end">${prodQty} <span class="text-muted">/</span> ${prodAmt}</td>
         <td class="text-end">${row.payments_count}</td>
         <td class="text-end">${row.deliveries_done ?? 0}</td>
-        <td class="text-end">${row.active_customers} / ${row.total_customers}<div class="small text-muted" title="Current unpaid product cards or SUSU participation">Active: ${row.customer_breakdown?.active ?? 0}<br>Completed: ${row.customer_breakdown?.completed ?? 0}</div></td>
+        <td class="text-end">${row.active_customers} / ${row.total_customers}<div class="small text-muted" title="Paying customers only; leads excluded. Current unpaid cards or SUSU participation.">Active: ${row.customer_breakdown?.active ?? 0}<br>Completed: ${row.customer_breakdown?.completed ?? 0}</div></td>
         <td class="text-end">${row.work_days} / ${row.calendar_days}</td>
         <td class="text-end">${row.leads_total} (${convRate}%)</td>
       `;

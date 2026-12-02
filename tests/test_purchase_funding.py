@@ -23,6 +23,7 @@ class PurchaseFundingTests(unittest.TestCase):
         with patch.dict(sys.modules, {"db": fake_db, "accounting_routes.ap_payment_service": accounting}):
             spec.loader.exec_module(self.module)
         self.db.inventory_purchase_orders.find_one.return_value = None
+        self.db.ap_bills.update_one.return_value.matched_count = 1
         self.session = MagicMock()
         self.db.client.start_session.return_value.__enter__.return_value = self.session
         self.session.with_transaction.side_effect = lambda callback: callback(self.session)
@@ -58,15 +59,48 @@ class PurchaseFundingTests(unittest.TestCase):
         self.db.withdrawals.insert_one.assert_not_called()
         self.db.inventory_purchase_orders.insert_one.assert_not_called()
 
-    def test_credit_creates_unpaid_bill_for_selected_vendor(self):
+    def test_credit_adds_to_selected_bill_preserving_paid_and_history(self):
         self.payload.update(paymentType="credit", paymentDueDate="2026-12-01")
-        self.db.ap_bills.find_one.return_value = {"vendor": "V-1", "vendor_name": "Creditor", "currency": "GHS"}
+        self.db.ap_bills.find_one.return_value = {"_id": self.account_id, "vendor": "V-1", "vendor_name": "Creditor", "currency": "GHS",
+                                                 "amount": 1000, "paid": 250, "balance": 750, "status": "partial", "due_date": "2026-11-01"}
         result = self.post()
-        bill = self.db.ap_bills.insert_one.call_args.args[0]
-        self.assertEqual((bill["vendor"], bill["amount"], bill["paid"], bill["balance"]), ("V-1", 150, 0, 150))
-        self.assertEqual(bill["purchase_order_id"], result["_id"])
-        self.assertEqual(bill["due_date"], "2026-12-01")
+        query, update = self.db.ap_bills.update_one.call_args.args
+        self.assertEqual(query['_id'],self.account_id)
+        self.assertEqual((update['$set']['amount'],update['$set']['balance']),(1150,900))
+        self.assertNotIn('paid',update['$set']);self.assertNotIn('payment_history',update['$set'])
+        self.assertNotIn('due_date',update['$set'])
+        entry=update['$push']['amount_history']
+        self.assertEqual(entry['purchase_order_id'],result['_id'])
+        self.assertEqual(entry['due_date'],'2026-12-01')
+        self.assertEqual(entry['type'],'add_amount')
+        self.assertEqual(result['funding']['billId'],str(self.account_id))
+        self.assertEqual(self.db.ap_bills.update_one.call_args.kwargs['session'],self.session)
+        self.db.ap_bills.insert_one.assert_not_called()
         self.db.withdrawals.insert_one.assert_not_called()
+
+    def test_settled_creditor_reopens_with_new_due_date(self):
+        self.payload.update(paymentType='credit',paymentDueDate='2026-12-15')
+        self.db.ap_bills.find_one.return_value={'vendor':'V1','currency':'GHS','amount':500,'paid':500,'balance':0,'status':'paid','due_date':'2025-01-01'}
+        self.post();values=self.db.ap_bills.update_one.call_args.args[1]['$set']
+        self.assertEqual((values['amount'],values['balance'],values['status'],values['due_date']),(650,150,'partial','2026-12-15'))
+
+    def test_changed_or_cancelled_creditor_does_not_create_order(self):
+        self.payload.update(paymentType='credit',paymentDueDate='2026-12-01')
+        self.db.ap_bills.find_one.return_value={'vendor':'V1','currency':'GHS','amount':500,'paid':0,'balance':500,'status':'void'}
+        with self.assertRaisesRegex(ValueError,'active creditor'):self.post()
+        self.db.ap_bills.update_one.assert_not_called()
+        self.db.ap_bills.find_one.return_value['status']='approved'
+        self.db.ap_bills.update_one.return_value.matched_count=0
+        with self.assertRaisesRegex(ValueError,'balance changed'):self.post()
+        self.db.inventory_purchase_orders.insert_one.assert_not_called()
+
+    def test_invalid_or_inconsistent_creditor_totals_are_not_overwritten(self):
+        self.payload.update(paymentType='credit',paymentDueDate='2026-12-01')
+        for totals in ({'amount':100,'paid':0,'balance':90},{'amount':float('nan'),'paid':0},{'paid':0,'balance':100},{'amount':100,'paid':-1}):
+            self.db.ap_bills.find_one.return_value={'vendor':'V1','currency':'GHS',**totals}
+            with self.assertRaisesRegex(ValueError,'accounting totals'):self.post()
+        self.db.ap_bills.update_one.assert_not_called()
+        self.db.inventory_purchase_orders.insert_one.assert_not_called()
 
     def test_repeated_request_returns_existing_without_posting(self):
         existing = {"_id": ObjectId(), "funding": {"amount": 150}}
@@ -74,6 +108,7 @@ class PurchaseFundingTests(unittest.TestCase):
         self.assertEqual(self.post(), existing)
         self.db.withdrawals.insert_one.assert_not_called()
         self.db.ap_bills.insert_one.assert_not_called()
+        self.db.ap_bills.update_one.assert_not_called()
         self.db.inventory_purchase_orders.insert_one.assert_not_called()
 
     def test_missing_account_or_creditor_posts_nothing(self):
@@ -120,6 +155,15 @@ class PurchaseFundingTests(unittest.TestCase):
         ]
         rows = self.module.funding_options()["creditors"]
         self.assertEqual({r["label"]: r["balance"] for r in rows}, {"Vendor": 95, "Paid vendor": 0})
+
+    def test_creditor_choices_have_stable_id_and_ignore_cancelled_records(self):
+        oldest,newest=ObjectId('600000000000000000000001'),ObjectId('600000000000000000000002')
+        self.db.ap_bills.find.return_value=[
+            {'_id':newest,'vendor':'A','vendor_name':'Renamed supplier','balance':20},
+            {'_id':oldest,'vendor':'a','vendor_name':'Supplier','balance':30},
+            {'_id':ObjectId(),'vendor':'VOID','vendor_name':'Cancelled','balance':100,'status':'cancelled'}]
+        rows=self.module.funding_options()['creditors']
+        self.assertEqual(len(rows),1);self.assertEqual(rows[0]['id'],str(oldest));self.assertEqual(rows[0]['balance'],50)
 
 
 class AccountBalanceSessionTests(unittest.TestCase):

@@ -5,6 +5,7 @@ from pymongo import MongoClient
 from pymongo.server_api import ServerApi
 from bson import ObjectId
 from db import db
+from services.customer_payment_progress import payment_progress
 from services.payment_receipt_tracking import receipt_tracking
 import uuid
 import os
@@ -906,6 +907,7 @@ def customer_tab_products(customer_id):
 
         purchase["amount_paid"] = product_paid
         purchase["amount_left"] = product_left
+        purchase["payment_progress"] = payment_progress(product_total, product_paid)
         purchase_status = purchase.get("product", {}).get("status")
         purchase["can_submit"] = (product_left == 0 and purchase_status in ("active", "completed"))
         if purchase_status == "closed":

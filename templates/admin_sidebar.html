@@ -167,6 +167,8 @@
       <i class="bi bi-journal-richtext"></i> Activities
     </a>
 
+    <a href="/printers" class="{% if request.path in ['/printers', '/printer-devices'] %}text-primary fw-bold{% endif %}"><i class="bi bi-printer"></i> Printers</a>
+
     <div class="nav-section">Support</div>
     <a href="/admin/recruitment"><i class="bi bi-person-check"></i> Recruitment &amp; HR Approval<span class="feature-new-badge" aria-hidden="true">New</span></a>
     <a href="/admin/work-time"><i class="bi bi-clock-history"></i> Work Time &amp; Leave<span class="feature-new-badge" aria-hidden="true">New</span></a>

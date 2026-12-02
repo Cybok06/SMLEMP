@@ -107,8 +107,8 @@ def test_agent_report_sales_split_and_status_partition_for_every_allowed_role(re
     assert summary['total_sales'] == 50.0
     assert summary['sales_breakdown'] == {'susu': 20.0, 'products': 30.0}
     assert summary['payments_count'] == 2
-    assert summary['total_customers'] == 5 and summary['active_customers'] == 2 and summary['attendance_rate'] == 40.0
-    assert summary['customer_breakdown'] == {'active': 2, 'completed': 3}
+    assert summary['total_customers'] == 3 and summary['active_customers'] == 2 and summary['attendance_rate'] == 66.7
+    assert summary['customer_breakdown'] == {'active': 2, 'completed': 1}
 
 
 def test_team_and_manager_scope_match_agent_breakdowns_and_no_agent_is_zero(report_app):
@@ -120,7 +120,7 @@ def test_team_and_manager_scope_match_agent_breakdowns_and_no_agent_is_zero(repo
     row = team.json['agents'][0]
     summary = client.get('/meeting-report/agent-metrics', query_string={**params, 'scope': 'manager'}).json['summary']
     assert row['sales_breakdown'] == summary['sales_breakdown'] == {'susu': 20.0, 'products': 30.0}
-    assert row['customer_breakdown'] == summary['customer_breakdown'] == {'active': 2, 'completed': 3}
+    assert row['customer_breakdown'] == summary['customer_breakdown'] == {'active': 2, 'completed': 1}
     signin('executive')
     summary = client.get('/meeting-report/agent-metrics', query_string={**params, 'manager_id': str(empty_manager), 'scope': 'manager'}).json['summary']
     assert summary['sales_breakdown'] == {'susu': 0.0, 'products': 0.0}
@@ -132,7 +132,7 @@ def test_date_changes_only_affect_collections_not_current_portfolio(report_app):
     seed_portfolio(database, agent)
     summary = client.get('/meeting-report/agent-metrics', query_string={'agent_id': str(agent), 'start': '2026-09-01', 'end': '2026-09-30'}).json['summary']
     assert summary['sales_breakdown'] == {'susu': 0, 'products': 100}
-    assert summary['active_customers'] == 1 and summary['customer_breakdown'] == {'active': 2, 'completed': 3}
+    assert summary['active_customers'] == 1 and summary['customer_breakdown'] == {'active': 2, 'completed': 1}
 
 
 def test_manager_cannot_select_other_agents_or_override_team_scope(report_app):
@@ -228,6 +228,58 @@ def test_agent_and_team_delivery_counts_match_and_manager_metrics_stay_personal(
     assert summary['deliveries_done'] == 2 and summary['support_activity'] is None
     team = client.get('/meeting-report/team-metrics', query_string=params).json['agents']
     assert team[0]['deliveries_done'] == 2
+
+
+def test_attendance_example_is_two_of_three_and_inactive_list_excludes_leads(report_app):
+    _,client,db,_,manager,agent,*_=report_app
+    owing,paid,susu,lead_one,lead_two=seed_portfolio(db,agent)
+    db.customers.update_many({'_id':{'$in':[lead_one,lead_two]}},{'$set':{'lead_stage':'lead'}})
+    params={'agent_id':str(agent),'start':'2026-10-01','end':'2026-10-31','compare_start':'2026-09-01','compare_end':'2026-09-30'}
+    result=client.get('/meeting-report/agent-metrics',query_string=params).json
+    assert (result['summary']['active_customers'],result['summary']['total_customers'],result['summary']['attendance_rate'])==(2,3,66.7)
+    assert result['summary']['inactive_customers']==1
+    assert [row['name'] for row in result['customers']['inactive']]==['Fully paid']
+    assert result['compare']['active_customers']==1
+    team=client.get('/meeting-report/team-metrics',query_string={**params,'manager_id':str(manager)}).json['agents'][0]
+    assert (team['active_customers'],team['total_customers'],team['inactive_customers'])==(2,3,1)
+
+
+def test_zero_negative_withdrawal_and_susu_rate_without_receipts_do_not_qualify(report_app):
+    _,client,db,_,_,agent,*_=report_app
+    seed_portfolio(db,agent)
+    for kind,value in [('PRODUCT',0),('PRODUCT',-5),('WITHDRAWAL',100),('withdrawal',10),('PRODUCT',None)]:
+        cid=db.customers.insert_one({'agent_id':str(agent),'name':'Unpaid lead','lead_stage':'customer',
+                                    'susu_default_rate':5,'purchases':[{'product':{'total':200}}]}).inserted_id
+        db.payments.insert_one({'customer_id':cid,'agent_id':str(agent),'date':'2026-10-10','payment_type':kind,'amount':value})
+    result=client.get('/meeting-report/agent-metrics',query_string={'agent_id':str(agent),'start':'2026-10-01','end':'2026-10-31'}).json
+    assert (result['summary']['active_customers'],result['summary']['total_customers'])==(2,3)
+    assert all(row['name']!='Unpaid lead' for row in result['customers']['inactive']+result['customers']['top_active'])
+
+
+def test_string_and_objectid_references_count_once_and_payment_beats_stale_lead_flag(report_app):
+    _,client,db,_,_,agent,*_=report_app
+    cid=db.customers.insert_one({'agent_id':agent,'name':'Converted lead','lead_stage':'lead','purchases':[]}).inserted_id
+    db.payments.insert_many([{'customer_id':cid,'agent_id':str(agent),'amount':5,'date':'2026-10-02'},
+                             {'customer_id':str(cid),'agent_id':agent,'amount':10,'payment_type':'SUSU','date':'2026-10-03'}])
+    summary=client.get('/meeting-report/agent-metrics',query_string={'agent_id':str(agent),'start':'2026-10-01','end':'2026-10-31'}).json['summary']
+    assert (summary['active_customers'],summary['total_customers'],summary['attendance_rate'])==(1,1,100)
+
+
+def test_transferred_and_foreign_customers_cannot_inflate_attendance(report_app):
+    _,client,db,_,_,agent,other_agent,*_=report_app
+    customer=db.customers.insert_one({'agent_id':str(agent),'name':'Transferred customer','purchases':[]}).inserted_id
+    foreign=db.customers.insert_one({'agent_id':str(other_agent),'name':'Other portfolio','purchases':[]}).inserted_id
+    db.payments.insert_many([{'customer_id':customer,'agent_id':str(other_agent),'payment_type':'PRODUCT','amount':20,'date':'2026-10-02'},
+                             {'customer_id':foreign,'agent_id':str(agent),'payment_type':'PRODUCT','amount':10,'date':'2026-10-02'}])
+    summary=client.get('/meeting-report/agent-metrics',query_string={'agent_id':str(agent),'start':'2026-10-01','end':'2026-10-31'}).json['summary']
+    assert (summary['active_customers'],summary['total_customers'],summary['inactive_customers'])==(0,1,1)
+
+
+def test_all_leads_is_zero_over_zero(report_app):
+    _,client,db,_,_,agent,*_=report_app
+    db.customers.insert_many([{'agent_id':str(agent),'lead_stage':'lead','purchases':[]} for _ in range(2)])
+    summary=client.get('/meeting-report/agent-metrics',query_string={'agent_id':str(agent),'start':'2026-10-01','end':'2026-10-31'}).json['summary']
+    assert (summary['active_customers'],summary['total_customers'],summary['attendance_rate'])==(0,0,0)
 
 
 def test_manager_without_agents_still_has_personal_support_activity(report_app):

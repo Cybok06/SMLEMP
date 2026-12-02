@@ -1,0 +1,10 @@
+{
+  "indexes": [
+    {
+      "collection": "inventory_purchase_orders",
+      "keys": [["funding_request_key", 1]],
+      "options": {"name": "funding_request_key_1", "unique": true, "sparse": true}
+    }
+  ],
+  "unresolved": []
+}

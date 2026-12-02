@@ -45,6 +45,13 @@ def work_flow(monkeypatch):
             with client.session_transaction() as state:state.clear();state.update(role=role,user_id=str(people[role]));state[role+'_id']=str(people[role])
         now=datetime(2026,10,7,8,6,0,tzinfo=timezone.utc)
         monkeypatch.setattr(attendance,'_utc_now',lambda:now)
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+        monkeypatch.setattr('services.work_time.datetime',FrozenDateTime)
+        from services.work_time import local_now as real_local_now
+        monkeypatch.setattr('services.work_time.local_now',lambda database, at=None:real_local_now(database,at or now))
         signin()
         yield client,database,signin,people,attendance,leave
 

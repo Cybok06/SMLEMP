@@ -10,6 +10,7 @@ import json
 
 from bson import ObjectId
 from db import db
+from services.ap_bill_periods import ap_bill_balance_at
 from services.payment_account_routing import confirmed_payment_match
 from accounting_routes.loans import get_loans_outstanding
 
@@ -507,7 +508,7 @@ def _get_ap_creditors_outstanding(as_of: date | None = None) -> float:
     query = match if match["$and"] else {}
     for doc in ap_bills_col.find(
         query,
-        {"amount": 1, "paid": 1, "balance": 1, "bill_date_dt": 1, "bill_date": 1, "created_at": 1, "status": 1},
+        {"amount": 1, "paid": 1, "balance": 1, "bill_date_dt": 1, "bill_date": 1, "created_at": 1, "status": 1, "amount_history": 1, "payment_history": 1},
     ):
         effective_dt = _coerce_datetime(doc.get("bill_date_dt"))
         if effective_dt is None:
@@ -522,6 +523,8 @@ def _get_ap_creditors_outstanding(as_of: date | None = None) -> float:
         paid = _safe_float(doc.get("paid"))
         default_balance = amount - paid
         bal = _safe_float(doc.get("balance", default_balance))
+        if cutoff is not None:
+            bal = ap_bill_balance_at(doc, cutoff)
         total += bal
         if bal < 0:
             neg_count += 1
