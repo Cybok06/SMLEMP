@@ -1,0 +1,10 @@
+{
+  "indexes": [
+    {"collection": "printer_devices", "keys": [["bluetooth_name_key", 1]], "options": {"name": "printer_unique_bluetooth_name", "unique": true, "sparse": true}},
+    {"collection": "printer_devices", "keys": [["mac_address_key", 1]], "options": {"name": "printer_unique_mac", "unique": true, "sparse": true}},
+    {"collection": "printer_devices", "keys": [["serial_number_key", 1]], "options": {"name": "printer_unique_serial", "unique": true, "sparse": true}},
+    {"collection": "printer_devices", "keys": [["asset_tag_key", 1]], "options": {"name": "printer_unique_asset_tag", "unique": true, "sparse": true}},
+    {"collection": "printer_devices", "keys": [["agent_id", 1]], "options": {"name": "printer_unique_current_agent", "unique": true, "sparse": true}}
+  ],
+  "unresolved": []
+}
