@@ -59,6 +59,37 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
 
 
+def _debt_money(value):
+    amount = Decimal(str(value))
+    if not amount.is_finite() or abs(amount) > Decimal('1000000000') or amount != amount.quantize(Decimal('.01')):
+        raise ValueError('Invalid amount')
+    return float(amount)
+
+
+@executive_auditing_bp.get('/agent-customers')
+def auditing_agent_customers():
+    if not isinstance(_ensure_exec_or_redirect(), tuple):
+        return jsonify(results=[], message='Unauthorized'), 401
+    agent_id = (request.args.get('agent_id') or '').strip()
+    if not agent_id:
+        return jsonify(results=[], pagination={'more': False})
+    import re
+    q = (request.args.get('q') or '').strip()[:80]
+    try:
+        page = max(1, min(int(request.args.get('page', 1)), 10000))
+    except ValueError:
+        page = 1
+    query = {'agent_id': {'$in': _id_variants(agent_id)}}
+    if q:
+        query['$or'] = [{field: {'$regex': re.escape(q), '$options': 'i'}} for field in ('name', 'phone_number')]
+        if ObjectId.is_valid(q):
+            query['$or'].append({'_id': ObjectId(q)})
+    rows = list(customers_col.find(query, {'name': 1, 'phone_number': 1}).sort([('name', 1), ('_id', 1)]).skip((page-1)*20).limit(21))
+    response = jsonify(results=[{'id': str(row['_id']), 'text': (row.get('name') or 'Customer') + ' / ' + (row.get('phone_number') or str(row['_id']))} for row in rows[:20]], pagination={'more': len(rows) > 20})
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
 def _safe_int(val, default: int = 0) -> int:
     try:
         return int(val)
@@ -977,6 +1008,7 @@ def auditing_page():
             "subject_branch": d.get("subject_branch", ""),
             "issue_type": d.get("issue_type", ""),
             "description": d.get("description", ""),
+            "customer_name": d.get("customer_name"),
             "amount_lost": _safe_float(d.get("amount_lost", 0)),
             "amount_paid": _safe_float(d.get("amount_paid", 0)),
             "amount_left": _safe_float(d.get("amount_left", 0)),
@@ -1073,15 +1105,22 @@ def auditing_new():
     scope = _ensure_exec_or_redirect()
     if not isinstance(scope, tuple):
         return scope
-    exec_id, _ = scope
+    exec_id, recorder = scope
 
     subject_role = (request.form.get("subject_role") or "").strip().lower()
     subject_id = (request.form.get("subject_id") or "").strip()
     issue_type = (request.form.get("issue_type") or "").strip()
     description = (request.form.get("description") or "").strip()
     incident_date = (request.form.get("incident_date") or "").strip()
-    amount_lost = _safe_float(request.form.get("amount_lost"), 0)
-    amount_paid = _safe_float(request.form.get("amount_paid"), 0)
+    try:
+        amount_lost = _debt_money(request.form.get('amount_lost'))
+        amount_paid = _debt_money(request.form.get('amount_paid') or '0')
+        if amount_lost <= 0 or amount_paid < 0 or amount_paid > amount_lost:
+            raise ValueError()
+        datetime.strptime(incident_date, '%Y-%m-%d')
+    except (ValueError, InvalidOperation):
+        flash('Enter a valid date and amounts. Paid cannot exceed the debt amount.', 'danger')
+        return redirect(url_for('executive_auditing.auditing_page'))
 
     if subject_role not in ("manager", "admin", "agent") or not subject_id or amount_lost <= 0:
         flash("Provide role, user, and a valid amount.", "danger")
@@ -1092,9 +1131,25 @@ def auditing_new():
     except Exception:
         subject_user = users_col.find_one({"_id": subject_id})
 
+    if not subject_user or str(subject_user.get('role') or '').lower() != subject_role or issue_type not in {'Theft', 'Lost Item', "Customer's Debt"}:
+        flash('Select a valid user, role and debt type.', 'danger')
+        return redirect(url_for('executive_auditing.auditing_page'))
+    customer = None
+    if issue_type == "Customer's Debt":
+        if subject_role != 'agent':
+            flash("Customer's debt requires an agent.", 'danger')
+            return redirect(url_for('executive_auditing.auditing_page'))
+        customer = customers_col.find_one({'_id': {'$in': _id_variants(request.form.get('customer_id'))},
+            'agent_id': {'$in': _id_variants(subject_id)}})
+        if not customer:
+            flash('Select a customer assigned to the selected agent.', 'danger')
+            return redirect(url_for('executive_auditing.auditing_page'))
     subject_name = _subject_label(subject_user or {})
     subject_branch = (subject_user or {}).get("branch", "")
 
+    if amount_paid > amount_lost:
+        flash('Paid cannot exceed the debt amount.', 'danger')
+        return redirect(url_for('executive_auditing.auditing_page'))
     amount_left = max(amount_lost - amount_paid, 0)
     if amount_left <= 0:
         status = "Settled"
@@ -1116,6 +1171,12 @@ def auditing_new():
         "amount_left": amount_left,
         "status": status,
         "recorded_by": exec_id,
+        "recorded_by_name": _subject_label(recorder),
+        "recorded_by_role": str(recorder.get('role') or '').lower(),
+        "customer_id": str(customer['_id']) if customer else None,
+        "customer_name": customer.get('name') if customer else None,
+        "repayment_history": [{'amount_paid': amount_paid, 'amount_lost': amount_lost,
+            'actor_id': exec_id, 'actor_name': _subject_label(recorder), 'at': datetime.utcnow(), 'action': 'created'}],
         "created_at": datetime.utcnow(),
         "updated_at": datetime.utcnow()
     })
@@ -1135,17 +1196,18 @@ def auditing_update_paid():
     if update_field not in ("lost", "paid"):
         update_field = "paid"
 
-    if "amount_value" in request.form:
-        amount_value = _safe_float(request.form.get("amount_value"), 0)
-    elif update_field == "lost":
-        amount_value = _safe_float(request.form.get("amount_lost"), 0)
-    else:
-        amount_value = _safe_float(request.form.get("amount_paid"), 0)
+    try:
+        raw_value = request.form.get('amount_value') if 'amount_value' in request.form else request.form.get('amount_lost' if update_field == 'lost' else 'amount_paid')
+        amount_value = _debt_money(raw_value)
+    except (ValueError, InvalidOperation):
+        flash('Enter a valid amount with at most two decimal places.', 'danger')
+        return redirect(url_for('executive_auditing.auditing_page'))
 
     if not audit_id:
         flash("Missing record id.", "danger")
         return redirect(url_for("executive_auditing.auditing_page"))
-    if amount_value < 0:
+    import math
+    if not math.isfinite(amount_value) or amount_value < 0:
         flash("Amount cannot be negative.", "danger")
         return redirect(url_for("executive_auditing.auditing_page"))
 
@@ -1165,6 +1227,9 @@ def auditing_update_paid():
     else:
         amount_paid = amount_value
 
+    if amount_paid > amount_lost:
+        flash('Paid cannot exceed the debt amount.', 'danger')
+        return redirect(url_for('executive_auditing.auditing_page'))
     amount_left = max(amount_lost - amount_paid, 0)
     if amount_left <= 0:
         status = "Settled"
@@ -1173,9 +1238,10 @@ def auditing_update_paid():
     else:
         status = "Open"
 
-    audits_col.update_one(
-        {"_id": ObjectId(audit_id)},
-        {"$set": {
+    updated = audits_col.update_one(
+        {"_id": ObjectId(audit_id), "amount_lost": doc.get("amount_lost", 0), "amount_paid": doc.get("amount_paid", 0)},
+        {"$push": {"repayment_history": {"amount_paid": amount_paid, "amount_lost": amount_lost,
+            "actor_id": scope[0], "actor_name": _subject_label(scope[1]), "at": datetime.utcnow(), "action": "updated"}}, "$set": {
             "amount_lost": amount_lost,
             "amount_paid": amount_paid,
             "amount_left": amount_left,
@@ -1184,6 +1250,9 @@ def auditing_update_paid():
         }}
     )
 
+    if not updated.matched_count:
+        flash('The debt changed while editing. Refresh and try again.', 'warning')
+        return redirect(url_for('executive_auditing.auditing_page'))
     flash("Audit record updated.", "success")
     return redirect(url_for("executive_auditing.auditing_page"))
 
@@ -1462,6 +1531,7 @@ def customer_audit_history(customer_id):
                 'agent_name': log['agent_name'], 'log_id': log['_id']})
     records.sort(key=lambda row: row['audit_at'], reverse=True)
     response = current_app.make_response(render_template('partials/customer_tabs/audits.html', records=records,
+        customer_debts=list(audits_col.find({'customer_id': str(customer['_id'])}).sort('created_at', -1)),
         can_open_log=role in {'admin', 'executive'}))
     response.headers['Cache-Control'] = 'private, no-store'
     return response

@@ -128,6 +128,8 @@ class BranchScope:
         if name == 'tasks':
             fallback = self.related_query(('assignee_id', 'agent_id', 'created_by'), ids['users'], self.branch_query())
             return self.related_query(CUSTOMER_REFERENCES, ids['customers'], fallback)
+        if name == 'executive_audits' and not writing:
+            return {'subject_id': {'$in': ids['users']}}
         if name in EMPLOYEE_RECORDS:
             return self.related_query(USER_REFERENCES, ids['users'], self.branch_query())
         if name in BRANCH_RECORDS:

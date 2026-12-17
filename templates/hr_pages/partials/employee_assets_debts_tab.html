@@ -188,6 +188,7 @@
   const debtBtn     = document.getElementById('hr-debt-submit-btn');
   const debtSpinner = document.getElementById('hr-debt-spinner');
 
+  const escapeDebt=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function renderDebts(debts) {
     if (!debtBody) return;
     debtBody.innerHTML = '';
@@ -210,15 +211,12 @@
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td>${d.description || ''}<div>${window.hrAttributionBadge?.(d) || ''}</div></td>
+        <td>${escapeDebt(d.description)}${d.source==='audit'?`<div class="small text-muted">Audit debt${d.customer_name?' / '+escapeDebt(d.customer_name):''}<br>${escapeDebt(d.recorded_at)} / ${escapeDebt(d.recorded_by_name)}</div>`:''}<div>${window.hrAttributionBadge?.(d) || ''}</div></td>
         <td>${total.toFixed(2)}</td>
         <td>${paid.toFixed(2)}</td>
         <td>${owing.toFixed(2)}</td>
         <td class="text-end">
-          <button class="btn btn-xs btn-outline-primary hr-debt-pay-btn"
-                  data-id="${d.id}">
-            Add payment
-          </button>
+          ${d.source==='audit'?'<span class="small text-muted">Managed in Auditing</span>':`<button class="btn btn-xs btn-outline-primary hr-debt-pay-btn" data-id="${d.id}">Add payment</button>`}
         </td>
       `;
       debtBody.appendChild(tr);

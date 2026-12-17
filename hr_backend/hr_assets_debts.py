@@ -103,7 +103,7 @@ def get_assets_debts(employee_id):
     except Exception:
         return jsonify(ok=False, message="Invalid employee ID"), 400
 
-    emp = users_col.find_one({"_id": oid}, {"assets": 1, "debts": 1})
+    emp = users_col.find_one({"_id": oid}, {"assets": 1, "debts": 1}) or db.Exited.find_one({"_id": oid}, {"assets": 1, "debts": 1})
     if not emp:
         return jsonify(ok=False, message="Employee not found"), 404
 
@@ -118,6 +118,16 @@ def get_assets_debts(employee_id):
 
     assets = [_serialize_asset(a) for a in assets_raw]
     debts = [_serialize_debt(d) for d in debts_raw]
+    # Read the authoritative audit records instead of copying them into HR debts.
+    for record in db.executive_audits.find({'subject_id': {'$in': [str(oid), oid]}}).sort('created_at', -1):
+        debts.append({
+            'id': str(record['_id']), 'source': 'audit',
+            'description': (record.get('issue_type') or 'Audit debt') + ': ' + (record.get('description') or ''),
+            'customer_name': record.get('customer_name') or '',
+            'total_amount': record.get('amount_lost', 0), 'amount_paid': record.get('amount_paid', 0),
+            'recorded_by_name': record.get('recorded_by_name') or '',
+            'recorded_at': str(record.get('incident_date') or ''),
+        })
 
     return jsonify(ok=True, assets=assets, debts=debts)
 
