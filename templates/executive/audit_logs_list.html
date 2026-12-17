@@ -1,0 +1,20 @@
+<section id="savedAudits" class="card-soft p-3 mt-3 mb-3" aria-label="Saved agent audits">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+    <div><h2 class="h6 fw-semibold mb-1">Saved Agent Audits <span class="badge bg-light text-secondary">{{ audit_log_total }}</span></h2><p class="small text-muted mb-0">Each saved audit is connected to its agent, selected timeframe and recorded product details.</p></div>
+    <form method="get" action="{{ url_for('executive_auditing.auditing_page') }}#savedAudits" class="d-flex gap-2 flex-wrap">
+      {% if current_role %}<input type="hidden" name="role" value="{{ current_role }}">{% endif %}{% if current_status %}<input type="hidden" name="status" value="{{ current_status }}">{% endif %}
+      <div><label for="auditLogSearch" class="visually-hidden">Search saved audits</label><input id="auditLogSearch" type="search" name="audit_search" value="{{ audit_search }}" maxlength="100" class="form-control form-control-sm" placeholder="Agent, branch, auditor or reference"></div><button class="btn btn-outline-primary btn-sm" type="submit">Search audits</button>
+      {% if audit_search %}<a class="btn btn-light btn-sm" href="{{ url_for('executive_auditing.auditing_page') }}#savedAudits">Clear</a>{% endif %}
+    </form>
+  </div>
+  <div class="table-responsive"><table class="table align-middle mb-0" style="min-width:900px"><thead><tr><th>Agent / reference</th><th>Timeframe</th><th>Saved by</th><th>Saved at (GMT)</th><th>Products</th><th>Card amounts</th><th>Difference (GHS)</th><th>Details</th></tr></thead><tbody>
+  {% for log in audit_logs %}<tr>
+    <td><strong class="d-block small">{{ log.agent_name }}</strong><small class="text-muted d-block">{{ log.branch or 'Branch not recorded' }}</small><small class="text-muted d-block" style="font-family:monospace">{{ log._id }}</small></td>
+    <td class="small">{{ log.statement_period }}</td><td class="small">{{ log.operator_name }}<small class="text-muted d-block">{{ log.operator_role|title }}</small></td>
+    <td class="small text-nowrap">{{ log.saved_at.strftime('%d %b %Y') }}<small class="text-muted d-block">{{ log.saved_at.strftime('%I:%M %p') }} GMT</small></td>
+    <td>{{ log.row_count }}</td><td>{{ log.audited_count }}</td><td class="text-nowrap">{{ '{:+,.2f}'.format(log.difference_cents / 100) }}</td>
+    <td><a class="btn btn-sm btn-outline-primary text-nowrap" href="{{ url_for('executive_auditing.auditing_statement_log', log_id=log._id) }}" target="_blank" rel="noopener">Open Audit &nearr;</a></td>
+  </tr>{% else %}<tr><td colspan="8" class="text-center text-muted py-4">{% if audit_search %}No saved audits match your search.{% else %}No saved agent audits yet. Select an agent and timeframe above, then start an audit.{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if audit_pages > 1 %}<nav class="d-flex justify-content-between align-items-center gap-2 mt-3" aria-label="Saved audit pages"><span class="small text-muted">Page {{ audit_page }} of {{ audit_pages }}</span><div class="d-flex gap-2">{% if audit_page > 1 %}<a class="btn btn-light btn-sm" href="{{ url_for('executive_auditing.auditing_page', audit_search=audit_search, audit_page=audit_page-1, role=current_role, status=current_status) }}#savedAudits">Previous</a>{% endif %}{% if audit_page < audit_pages %}<a class="btn btn-light btn-sm" href="{{ url_for('executive_auditing.auditing_page', audit_search=audit_search, audit_page=audit_page+1, role=current_role, status=current_status) }}#savedAudits">Next</a>{% endif %}</div></nav>{% endif %}
+</section>

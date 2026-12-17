@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file, jsonify
+from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file, jsonify, abort, current_app
 from bson.objectid import ObjectId
 from datetime import datetime, timedelta
 from typing import Dict, Any, Tuple, Optional, List
@@ -8,6 +8,13 @@ from io import BytesIO
 import os
 import threading
 import uuid
+import hashlib
+import hmac
+import secrets
+from decimal import Decimal, InvalidOperation
+from bson import BSON
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from pymongo.errors import DuplicateKeyError
 
 import requests
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
@@ -1027,9 +1034,29 @@ def auditing_page():
     ]))
     lost_this_month = float(month_total[0]["lost"]) if month_total else 0.0
 
+    audit_search = (request.args.get('audit_search') or '').strip()[:100]
+    log_query = {}
+    if audit_search:
+        import re
+        pattern = re.escape(audit_search)
+        log_query['$or'] = [{field: {'$regex': pattern, '$options': 'i'}}
+            for field in ('agent_name', 'agent_id', 'branch', 'operator_name', 'statement_period', '_id')]
+    try:
+        audit_page = max(1, int(request.args.get('audit_page', 1)))
+    except (ValueError, TypeError):
+        audit_page = 1
+    log_total = db.agent_card_audit_logs.count_documents(log_query)
+    audit_pages = max(1, (log_total + 19) // 20)
+    audit_page = min(audit_page, audit_pages)
+    audit_logs = list(db.agent_card_audit_logs.find(log_query, {'rows': 0}).sort([('saved_at', -1), ('_id', -1)])
+        .skip((audit_page - 1) * 20).limit(20))
+
     return render_template(
         "executive/auditing.html",
         executive_name=exec_doc.get("name", "Executive"),
+        audit_role=str(exec_doc.get('role') or 'executive').lower(),
+        audit_logs=audit_logs, audit_log_total=log_total, audit_search=audit_search,
+        audit_page=audit_page, audit_pages=audit_pages,
         users_by_role=users_by_role,
         rows=rows,
         totals=totals,
@@ -1216,6 +1243,228 @@ def auditing_statement_pdf():
         lambda p: None
     )
     return send_file(tmp_path, as_attachment=True, download_name=filename, mimetype="application/pdf")
+
+
+@executive_auditing_bp.get('/statement/table')
+def auditing_statement_table():
+    scope = _ensure_exec_or_redirect()
+    if not isinstance(scope, tuple):
+        return scope
+    agent_id = (request.args.get('agent_id') or '').strip()
+    agent = _agent_doc(agent_id)
+    if not agent or str(agent.get('role') or '').lower() != 'agent':
+        abort(404, description='Select a valid agent to open an audit table.')
+    range_key = request.args.get('range', 'all_time')
+    if range_key not in {'all_time', 'last_6_months', 'custom'}:
+        abort(400, description='Select a valid statement period.')
+    start_text, end_text = request.args.get('start', ''), request.args.get('end', '')
+    if range_key == 'custom':
+        try:
+            start = datetime.strptime(start_text, '%Y-%m-%d')
+            end = datetime.strptime(end_text, '%Y-%m-%d')
+            if start > end:
+                raise ValueError()
+        except ValueError:
+            abort(400, description='Choose a valid start and end date in chronological order.')
+    start, end, range_label = _parse_range(range_key, start_text, end_text)
+    if range_key == 'custom':
+        end = end + timedelta(days=1) - timedelta(microseconds=1)
+    tabs, stats = _build_customer_card_tabs(agent_id=agent_id)
+    operator_id, operator = scope
+    if not session.get('agent_audit_table_csrf'):
+        session['agent_audit_table_csrf'] = secrets.token_urlsafe(32)
+    preview_token = _table_signer().dumps({'agent_id': agent_id, 'operator_id': operator_id,
+        'fingerprint': _table_fingerprint(tabs), 'request_id': uuid.uuid4().hex,
+        'period': range_label, 'range': range_key, 'start': start_text, 'end': end_text,
+        'opened_at': datetime.utcnow().isoformat(), 'csrf': session['agent_audit_table_csrf']})
+    logs = list(db.agent_card_audit_logs.find({'agent_id': agent_id}, {'rows': 0}).sort('saved_at', -1).limit(10))
+    response = current_app.make_response(render_template('executive/audit_statement_table.html',
+        agent=agent, manager=_manager_doc(agent.get('manager_id')),
+        range_label=range_label, generated_at=datetime.utcnow(),
+        audits=_audits_for_agent(agent_id, start, end), pay_stats=_payments_stats(agent_id, start, end),
+        payments=_payments_list(agent_id, start, end), customer_counts=_customer_counts(agent_id),
+        card_tabs=tabs, card_stats=stats, preview_token=preview_token,
+        audit_csrf=session['agent_audit_table_csrf'], operator_name=_subject_label(operator), saved_logs=logs))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+def _table_signer():
+    return URLSafeTimedSerializer(current_app.secret_key, salt='agent-audit-worksheet')
+
+
+def _table_fingerprint(tabs):
+    return hashlib.sha256(BSON.encode({'tabs': tabs})).hexdigest()
+
+
+@executive_auditing_bp.post('/statement/table/logs')
+def auditing_statement_save_log():
+    scope = _ensure_exec_or_redirect()
+    if not isinstance(scope, tuple):
+        return jsonify(ok=False, message='Sign in as an admin or executive to save audit logs.'), 401
+    operator_id, operator = scope
+    supplied = request.headers.get('X-Agent-Audit-CSRF', '')
+    expected = session.get('agent_audit_table_csrf', '')
+    if not expected or not hmac.compare_digest(supplied, expected):
+        return jsonify(ok=False, message='Session verification failed. Reload this table.'), 403
+    if request.content_length and request.content_length > 2 * 1024 * 1024:
+        return jsonify(ok=False, message='The audit log is too large. Save fewer rows at a time.'), 413
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('token'), str):
+        return jsonify(ok=False, message='Reload the table before saving.'), 400
+    try:
+        preview = _table_signer().loads(payload['token'], max_age=8 * 60 * 60)
+    except (BadSignature, SignatureExpired):
+        return jsonify(ok=False, message='This table session expired. Open a fresh table before saving.'), 409
+    if preview.get('operator_id') != operator_id or preview.get('csrf') != expected:
+        return jsonify(ok=False, message='This table belongs to a different session.'), 403
+    previous = db.agent_card_audit_logs.find_one({'_id': preview['request_id']})
+    autosave = payload.get('autosave') is True
+    if autosave and (type(payload.get('revision', 0)) is not int or payload.get('revision', 0) < 0):
+        return jsonify(ok=False, message='Invalid audit revision. Reload the worksheet.'), 400
+    if autosave and previous and previous.get('revision') == payload.get('revision', 0) + 1 and previous.get('last_submission') == payload.get('rows'):
+        return jsonify(ok=True, revision=previous['revision'], log_id=previous['_id'],
+            url=url_for('executive_auditing.auditing_statement_log', log_id=previous['_id']), message='All audit entries saved automatically.')
+    if previous and not autosave:
+        return jsonify(ok=True, log_id=previous['_id'], url=url_for('executive_auditing.auditing_statement_log', log_id=previous['_id']),
+            message='This audit log has already been saved.')
+    agent = _agent_doc(preview['agent_id'])
+    if not agent or str(agent.get('role') or '').lower() != 'agent':
+        return jsonify(ok=False, message='The selected agent is no longer available.'), 409
+    tabs, _ = _build_customer_card_tabs(agent_id=preview['agent_id'])
+    if _table_fingerprint(tabs) != preview['fingerprint']:
+        return jsonify(ok=False, message='Customer records or app amounts changed after this table opened. Copy your notes and reload the table before saving.'), 409
+    submitted = payload.get('rows')
+    if not isinstance(submitted, list) or not 1 <= len(submitted) <= 2000:
+        return jsonify(ok=False, message='Enter a card amount or remark for at least one product (maximum 2,000 rows).'), 400
+    records = {(row['customer_id'], row['product_index']): {**row, 'card_group': group}
+        for group, rows in tabs.items() for row in rows}
+    entries, seen = [], set()
+    for entry in submitted:
+        if not isinstance(entry, dict) or not isinstance(entry.get('customer_id'), str) or type(entry.get('product_index')) is not int:
+            return jsonify(ok=False, message='Invalid product row.'), 400
+        key = (entry['customer_id'], entry['product_index'])
+        if key not in records or key in seen:
+            return jsonify(ok=False, message='Product rows must match this agent and appear only once.'), 400
+        seen.add(key)
+        remark = entry.get('remarks', '')
+        if not isinstance(remark, str) or len(remark.strip()) > 2000:
+            return jsonify(ok=False, message='Remarks must be at most 2,000 characters.'), 400
+        raw = entry.get('card_amount')
+        card_cents = None
+        if raw not in (None, ''):
+            if not isinstance(raw, str):
+                return jsonify(ok=False, message='Enter a valid card amount.'), 400
+            try:
+                amount = Decimal(raw)
+                if not amount.is_finite() or not 0 <= amount <= Decimal('1000000000') or amount != amount.quantize(Decimal('.01')):
+                    raise ValueError()
+                card_cents = int(amount * 100)
+            except (InvalidOperation, ValueError):
+                return jsonify(ok=False, message='Card amounts must be zero or more, with at most two decimal places.'), 400
+        if card_cents is None and not remark.strip():
+            continue
+        source = records[key]
+        app_cents = int(Decimal(str(source['paid'])).quantize(Decimal('.01')) * 100)
+        entries.append({**source, 'app_cents': app_cents, 'card_cents': card_cents,
+            'difference_cents': card_cents - app_cents if card_cents is not None else None, 'remarks': remark.strip()})
+    if not entries:
+        return jsonify(ok=False, message='Enter a card amount or remark before saving.'), 400
+    at = datetime.utcnow()
+    history = []
+    for entry in entries:
+        old = next((row for row in (previous or {}).get('rows', []) if row['customer_id'] == entry['customer_id'] and row['product_index'] == entry['product_index']), None)
+        unchanged = old and old['card_cents'] == entry['card_cents'] and old['remarks'] == entry['remarks']
+        entry['recorded_at'] = old.get('recorded_at', previous['saved_at']) if unchanged else at
+        entry['app_snapshot_at'] = preview.get('opened_at')
+        if old and not unchanged:
+            history.append({**old, 'recorded_at': old.get('recorded_at', previous['saved_at'])})
+    log = {'_id': preview['request_id'], 'agent_id': preview['agent_id'], 'agent_name': _subject_label(agent),
+        'branch': agent.get('branch') or '', 'operator_id': operator_id, 'operator_name': _subject_label(operator),
+        'operator_role': str(operator.get('role') or '').lower(), 'saved_at': datetime.utcnow(),
+        'opened_at': preview.get('opened_at'), 'range': preview.get('range', 'all_time'),
+        'start': preview.get('start', ''), 'end': preview.get('end', ''),
+        'statement_period': preview['period'], 'source_fingerprint': preview['fingerprint'], 'rows': entries,
+        'row_count': len(entries), 'audited_count': sum(row['card_cents'] is not None for row in entries),
+        'difference_cents': sum(row['difference_cents'] or 0 for row in entries)}
+    if autosave:
+        revision = payload.get('revision', 0)
+        if type(revision) is not int or revision != (previous or {}).get('revision', 0):
+            return jsonify(ok=False, message='This audit changed in another tab. Reload before editing.'), 409
+        log['revision'] = revision + 1
+        log['last_submission'] = submitted
+        if previous:
+            if {(row['customer_id'], row['product_index']) for row in previous['rows']} - {(row['customer_id'], row['product_index']) for row in entries}:
+                return jsonify(ok=False, message='Saved audit rows cannot be removed. Enter a corrected value or remark.'), 400
+            changes = {key: value for key, value in log.items() if key != '_id'}
+            result = db.agent_card_audit_logs.update_one({'_id': log['_id'], 'revision': revision},
+                {'$set': changes, '$push': {'history': {'$each': history}}})
+            if not result.matched_count:
+                return jsonify(ok=False, message='The audit changed while saving. Reload before editing.'), 409
+        else:
+            log['history'] = []
+            try:
+                db.agent_card_audit_logs.insert_one(log)
+            except DuplicateKeyError:
+                return jsonify(ok=False, message='This audit has already been saved. Reload before editing.'), 409
+        return jsonify(ok=True, revision=log['revision'], log_id=log['_id'],
+            url=url_for('executive_auditing.auditing_statement_log', log_id=log['_id']), message='All audit entries saved automatically.')
+    try:
+        db.agent_card_audit_logs.insert_one(log)
+    except DuplicateKeyError:
+        pass  # A retry or concurrent click returns the same immutable log.
+    return jsonify(ok=True, log_id=log['_id'], url=url_for('executive_auditing.auditing_statement_log', log_id=log['_id']),
+        message='Audit log saved. Customer balances and payments have not been changed.')
+
+
+@executive_auditing_bp.get('/statement/logs/<log_id>')
+def auditing_statement_log(log_id):
+    scope = _ensure_exec_or_redirect()
+    if not isinstance(scope, tuple):
+        return scope
+    log = db.agent_card_audit_logs.find_one({'_id': log_id})
+    if not log:
+        abort(404, description='Audit log not found.')
+    response = current_app.make_response(render_template('executive/audit_statement_log.html', log=log))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@executive_auditing_bp.get('/customer/<customer_id>/audits')
+def customer_audit_history(customer_id):
+    role, user_id = None, None
+    for candidate in ('executive', 'admin', 'manager', 'agent'):
+        if session.get(candidate + '_id'):
+            role, user_id = candidate, str(session[candidate + '_id'])
+            break
+    if not user_id:
+        return 'Unauthorized', 401
+    values = _id_variants(customer_id)
+    customer = customers_col.find_one({'_id': {'$in': values}}) or archived_customers_col.find_one({'_id': {'$in': values}})
+    actor = users_col.find_one({'_id': {'$in': _id_variants(user_id)}})
+    if not actor or str(actor.get('role') or '').lower() != role:
+        return 'Forbidden', 403
+    if not customer:
+        return 'Customer not found', 404
+    if role == 'agent' and str(customer.get('agent_id')) != user_id:
+        return 'Forbidden', 403
+    if role == 'manager':
+        owner = users_col.find_one({'_id': {'$in': _id_variants(customer.get('agent_id'))}}) or {}
+        if str(customer.get('manager_id')) != user_id and str(owner.get('manager_id')) != user_id:
+            return 'Forbidden', 403
+    records = []
+    for log in db.agent_card_audit_logs.find({'rows.customer_id': str(customer['_id'])}).sort('saved_at', -1).limit(200):
+        for row in log.get('rows', []) + log.get('history', []):
+            if row['customer_id'] != str(customer['_id']):
+                continue
+            records.append({**row, 'audit_at': row.get('recorded_at') or log['saved_at'],
+                'operator_name': log['operator_name'], 'operator_role': log['operator_role'],
+                'agent_name': log['agent_name'], 'log_id': log['_id']})
+    records.sort(key=lambda row: row['audit_at'], reverse=True)
+    response = current_app.make_response(render_template('partials/customer_tabs/audits.html', records=records,
+        can_open_log=role in {'admin', 'executive'}))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @executive_auditing_bp.route("/statement/excel", methods=["GET"])
